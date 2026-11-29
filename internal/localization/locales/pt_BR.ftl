@@ -155,18 +155,19 @@ config-help =
     <b>/disableable:</b> Lista todos os comandos que podem ser desativados.
     <b>/disabled:</b> Exibe os comandos que estão atualmente desativados.
     <b>/config:</b> Abre um menu com opções de configurações do grupo.
-config-message =
-    <b>Configurações —</b> Aqui estão minhas configurações para esse grupo.
-    Para saber mais, <b>clique nos botões abaixo.</b>
-config-medias =
-    <b>Configurações do módulo de mídias:</b>
-    Para saber mais sobre o módulo <b><i>mídias</i></b>, use /help no meu chat privado.
-
-    <b>Para saber mais sobre cada configuração, clique em seu nome..</b>
-    <i>Essas configurações são específicas para este grupo, não se aplicam a outros grupos ou chats privados.</i>
+config-title = Configurações
+config-subtitle = Aqui estão minhas configurações para esse grupo.
+config-medias-title = Módulo de mídias
+config-medias-subtitle = Essas configurações são específicas para este grupo. Não se aplicam a outros grupos ou chats privados.
+config-medias-help = Para saber mais sobre o módulo mídias, use /help no meu chat privado.
 caption-button = Legendas:
 automatic-button = Automático:
 errors-button = Erros:
+state-on = ✅ Ativado
+state-off = 🚫 Desativado
+menu-caption-desc = Envia a legenda junto com a mídia baixada.
+menu-auto-desc = Baixa automaticamente ao detectar um link, sem precisar de comando.
+menu-errors-desc = Avisa o grupo quando um download falhar.
 command-enabled = O comando <code>{ $command }</code> <b>foi ativado com sucesso.</b>
 command-already-enabled = O comando <code>{ $command }</code> <b>já está ativado.</b>
 enable-commands-usage =
@@ -244,9 +245,6 @@ youtube-error-with-id =
     <b>ID do Erro:</b> <code>{ $errorId }</code>
     <b>Clique abaixo para reportar o erro.</b>
 youtube-error-alert-with-id = Ocorreu um erro ao processar o vídeo. ID do Erro: { $errorId }. Use o botão da mensagem para reportar.
-auto-help = Quando ativado, o bot baixará automaticamente mídias de redes sociais ao detectar um link, dispensando o uso dos comandos /sdl ou /dl.
-caption-help = Quando ativado, as legendas das mídias baixadas pelo bot serão enviadas junto com elas.
-errors-help = Quando ativado, o bot enviará mensagens de erro no grupo quando o download de uma mídia falhar. Quando desativado, os erros serão ignorados silenciosamente.
 no-link-provided =
     <b>Você não especificou um link ou especificou um link invalido.</b>
     Especifique um link do <b><i>Bluesky</i></b>, <b><i>Facebook</i></b>, <b><i>Instagram</i></b>, <b><i>Pinterest</i></b>, <b><i>Reddit</i></b>, <b><i>Threads</i></b>, <b><i>TikTok</i></b>, <b><i>Twitter/X</i></b> ou <b><i>Xiaohongshu/Rednote</i></b> para que eu possa baixar a(s) mídia(s).

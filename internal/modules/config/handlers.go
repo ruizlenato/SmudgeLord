@@ -224,11 +224,12 @@ func setLanguageCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	return nil
 }
 
-func createConfigKeyboard(i18n func(string, ...map[string]any) string) gotgbot.InlineKeyboardMarkup {
-	return gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
-		{{Text: i18n("medias"), CallbackData: "mediaConfig"}},
-		{{Text: i18n("language-flag") + i18n("language-button"), CallbackData: "languageMenu"}},
-	}}
+func editConfigMenu(b *gotgbot.Bot, chatID, messageID int64, blocks []gotgbot.InputRichBlock) {
+	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
+		ChatId:      chatID,
+		MessageId:   messageID,
+		RichMessage: &gotgbot.InputRichMessage{Blocks: blocks},
+	})
 }
 
 func configHandler(b *gotgbot.Bot, ctx *ext.Context) error {
@@ -242,10 +243,8 @@ func configHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	i18n := localization.Get(ctx)
-	_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("config-message"), &gotgbot.SendMessageOpts{
-		ParseMode:       gotgbot.ParseModeHTML,
+	_, _ = b.SendRichMessage(ctx.EffectiveChat.Id, gotgbot.InputRichMessage{Blocks: configBlocks(i18n)}, &gotgbot.SendRichMessageOpts{
 		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
-		ReplyMarkup:     createConfigKeyboard(i18n),
 	})
 	return nil
 }
@@ -256,15 +255,7 @@ func configCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	i18n := localization.Get(ctx)
 	chat := ctx.CallbackQuery.Message.GetChat()
-	msgID := ctx.CallbackQuery.Message.GetMessageId()
-
-	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
-		Text:        i18n("config-message"),
-		ChatId:      chat.Id,
-		MessageId:   msgID,
-		ParseMode:   gotgbot.ParseModeHTML,
-		ReplyMarkup: createConfigKeyboard(i18n),
-	})
+	editConfigMenu(b, chat.Id, ctx.CallbackQuery.Message.GetMessageId(), configBlocks(i18n))
 	return nil
 }
 
@@ -299,37 +290,8 @@ func mediaConfigCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	i18n := localization.Get(ctx)
-	state := func(v bool) string {
-		if v {
-			return "✅"
-		}
-		return "☑️"
-	}
-
-	buttons := [][]gotgbot.InlineKeyboardButton{
-		{{Text: i18n("caption-button"), CallbackData: "ieConfig caption-help"}, {Text: state(mediasCaption), CallbackData: "mediaConfig mediasCaption"}},
-		{{Text: i18n("automatic-button"), CallbackData: "ieConfig auto-help"}, {Text: state(mediasAuto), CallbackData: "mediaConfig mediasAuto"}},
-		{{Text: i18n("errors-button"), CallbackData: "ieConfig errors-help"}, {Text: state(mediasErrors), CallbackData: "mediaConfig mediasErrors"}},
-		{{Text: i18n("back-button"), CallbackData: "config"}},
-	}
-
-	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
-		Text:        i18n("config-medias"),
-		ChatId:      chat.Id,
-		MessageId:   ctx.CallbackQuery.Message.GetMessageId(),
-		ParseMode:   gotgbot.ParseModeHTML,
-		ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: buttons},
-	})
-	return nil
-}
-
-func explainConfigCallback(b *gotgbot.Bot, ctx *ext.Context) error {
-	if ctx.CallbackQuery == nil {
-		return nil
-	}
-	i18n := localization.Get(ctx)
-	ieConfig := strings.ReplaceAll(ctx.CallbackQuery.Data, "ieConfig ", "")
-	_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n(ieConfig), ShowAlert: true})
+	editConfigMenu(b, chat.Id, ctx.CallbackQuery.Message.GetMessageId(),
+		mediaConfigBlocks(i18n, mediasCaption, mediasAuto, mediasErrors))
 	return nil
 }
 
@@ -344,7 +306,6 @@ func Load(dispatcher *ext.Dispatcher) {
 	dispatcher.AddHandler(handlers.NewCommand("enable", enableHandler))
 	dispatcher.AddHandler(handlers.NewCommand("disabled", disabledHandler))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Equal("disableable"), disableableHandler))
-	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("ieConfig"), explainConfigCallback))
 
 	utils.SaveHelp("config")
 }

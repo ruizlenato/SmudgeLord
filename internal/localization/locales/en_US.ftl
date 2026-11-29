@@ -154,18 +154,19 @@ config-help =
     <b>/disableable:</b> Lists all commands that can be disabled.
     <b>/disabled:</b> Shows all commands that are currently disabled.
     <b>/config:</b> Opens a menu with group configuration options.
-config-message =
-    <b>Settings —</b> Here are my settings for this group.
-    To know more, <b>click on the buttons below.</b>
-config-medias =
-    <b>Medias module settings:</b>
-    To know more about the <b><i>medias</i></b> module, use /help in my private chat.
-
-    <b>To know more about each configuration, click on its name.</b>
-    <i>These settings are for this group only, not for other groups or private chats.</i>
+config-title = Settings
+config-subtitle = Here are my settings for this group.
+config-medias-title = Medias module
+config-medias-subtitle = These settings apply to this group only. They do not affect other groups or private chats.
+config-medias-help = To know more about the medias module, use /help in my private chat.
 caption-button = Captions:
 automatic-button = Auto:
 errors-button = Errors:
+state-on = ✅ Enabled
+state-off = 🚫 Disabled
+menu-caption-desc = Sends the caption along with the downloaded media.
+menu-auto-desc = Downloads automatically when a link is detected, no command needed.
+menu-errors-desc = Warns the group when a download fails.
 command-enabled = The command <code>{ $command }</code> <b>has been successfully enabled.</b>
 command-already-enabled = The command <code>{ $command }</code> <b>is already enabled.</b>
 enable-commands-usage =
@@ -240,9 +241,6 @@ youtube-error-with-id =
     <b>Error ID:</b> <code>{ $errorId }</code>
     <b>Click below to report the error.</b>
 youtube-error-alert-with-id = An error occurred while processing the video. Error ID: { $errorId }. Use the button in the message to report it.
-auto-help = When enabled, the bot will automatically download media from social networks when it detects a link, eliminating the need to use the /sdl or /dl commands.
-caption-help = When enabled, captions for media downloaded by the bot will be sent along with them.
-errors-help = When enabled, the bot will send error messages in the group when a media download fails. When disabled, errors will be silently ignored.
 no-link-provided =
     <b>No link provided or the link is invalid.</b>
     You need to specify a valid link from <b><i>Bluesky</i></b>, <b><i>Facebook</i></b>, <b><i>Instagram</i></b>, <b><i>Pinterest</i></b>, <b><i>Reddit</i></b>, <b><i>Threads</i></b>, <b><i>TikTok</i></b>, <b><i>Twitter/X</i></b> or <i><b>Xiaohongshu/Rednote</i></b> to download the media.
