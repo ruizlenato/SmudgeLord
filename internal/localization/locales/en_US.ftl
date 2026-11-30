@@ -244,6 +244,7 @@ youtube-error-alert-with-id = An error occurred while processing the video. Erro
 no-link-provided =
     <b>No link provided or the link is invalid.</b>
     You need to specify a valid link from <b><i>Bluesky</i></b>, <b><i>Facebook</i></b>, <b><i>Instagram</i></b>, <b><i>Pinterest</i></b>, <b><i>Reddit</i></b>, <b><i>Threads</i></b>, <b><i>TikTok</i></b>, <b><i>Twitter/X</i></b> or <i><b>Xiaohongshu/Rednote</i></b> to download the media.
+chat-unavailable-alert = I was removed from this group, so I can't send media here anymore.
 unsupported-link-title = Unsupported link.
 unsupported-link-description = Currently supported sites are Bluesky, Facebook, Instagram, Pinterest, Reddit, Threads, TikTok, Twitter/X, Xiaohongshu/Rednote and YouTube Shorts.
 unsupported-link =

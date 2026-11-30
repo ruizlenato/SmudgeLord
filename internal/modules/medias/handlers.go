@@ -265,6 +265,19 @@ func canPostInChat(b *gotgbot.Bot, chat *gotgbot.Chat) bool {
 	return true
 }
 
+func answerChatUnavailable(b *gotgbot.Bot, ctx *ext.Context, i18n func(string, ...map[string]any) string) {
+	if ctx.CallbackQuery == nil {
+		return
+	}
+	_, err := b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
+		Text:      i18n("chat-unavailable-alert"),
+		ShowAlert: true,
+	})
+	if err != nil {
+		slog.Info("Couldn't answer callback in unavailable chat", "error", err)
+	}
+}
+
 func blockChat(chatID int64, reason string) {
 	markChatUnavailable(chatID)
 	slog.Info("Bot can't post in this chat, skipping media processing", "ChatID", chatID, "reason", reason)
@@ -1240,11 +1253,12 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	chat := ctx.CallbackQuery.Message.GetChat()
+	i18n := localization.Get(ctx)
 	if !canPostInChat(b, &chat) {
+		answerChatUnavailable(b, ctx, i18n)
 		return nil
 	}
 	messageID := ctx.CallbackQuery.Message.GetMessageId()
-	i18n := localization.Get(ctx)
 	data := strings.Split(ctx.CallbackQuery.Data, "|")
 	if len(data) < 6 {
 		errorID := utils.NewUserErrorID(ctx.CallbackQuery.From.Id)
@@ -1340,10 +1354,11 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	callbackChat := ctx.CallbackQuery.Message.GetChat()
+	i18n := localization.Get(ctx)
 	if !canPostInChat(b, &callbackChat) {
+		answerChatUnavailable(b, ctx, i18n)
 		return nil
 	}
-	i18n := localization.Get(ctx)
 	big := strings.HasPrefix(ctx.CallbackQuery.Data, "_bvid")
 	failedKey := "video-too-large-no-alternative"
 	if big {
