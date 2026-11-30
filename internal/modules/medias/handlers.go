@@ -50,6 +50,7 @@ const (
 	mediaSendInterval     = 200 * time.Millisecond
 	chatLimiterTTL        = 15 * time.Minute
 	chatLimiterSweepEvery = 5 * time.Minute
+	chatMembershipTTL     = 10 * time.Minute
 )
 
 type globalRateLimiter struct {
@@ -127,6 +128,13 @@ var mediaSendLimiter = struct {
 	nextAllowedByChat: make(map[int64]time.Time),
 }
 
+var unavailableChats = struct {
+	mu    sync.Mutex
+	until map[int64]time.Time
+}{
+	until: make(map[int64]time.Time),
+}
+
 var mediaSendLimiterJanitorOnce sync.Once
 
 func waitForMediaSendSlot(chatID int64) {
@@ -151,7 +159,8 @@ func startMediaSendLimiterJanitor() {
 		defer ticker.Stop()
 
 		for range ticker.C {
-			cutoff := time.Now().Add(-chatLimiterTTL)
+			now := time.Now()
+			cutoff := now.Add(-chatLimiterTTL)
 
 			mediaSendLimiter.mu.Lock()
 			for chatID, nextAllowed := range mediaSendLimiter.nextAllowedByChat {
@@ -160,8 +169,133 @@ func startMediaSendLimiterJanitor() {
 				}
 			}
 			mediaSendLimiter.mu.Unlock()
+
+			unavailableChats.mu.Lock()
+			for chatID, until := range unavailableChats.until {
+				if until.Before(now) {
+					delete(unavailableChats.until, chatID)
+				}
+			}
+			unavailableChats.mu.Unlock()
+
+			chatMembership.mu.Lock()
+			for chatID, verifiedAt := range chatMembership.verifiedAt {
+				if verifiedAt.Before(now.Add(-chatMembershipTTL)) {
+					delete(chatMembership.verifiedAt, chatID)
+				}
+			}
+			chatMembership.mu.Unlock()
 		}
 	}()
+}
+
+func markChatUnavailable(chatID int64) {
+	unavailableChats.mu.Lock()
+	unavailableChats.until[chatID] = time.Now().Add(chatLimiterTTL)
+	unavailableChats.mu.Unlock()
+
+	chatMembership.mu.Lock()
+	delete(chatMembership.verifiedAt, chatID)
+	chatMembership.mu.Unlock()
+}
+
+func isChatUnavailable(chatID int64) bool {
+	unavailableChats.mu.Lock()
+	defer unavailableChats.mu.Unlock()
+
+	until, exists := unavailableChats.until[chatID]
+	if !exists {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(unavailableChats.until, chatID)
+		return false
+	}
+	return true
+}
+
+var chatMembership = struct {
+	mu         sync.Mutex
+	verifiedAt map[int64]time.Time
+}{
+	verifiedAt: make(map[int64]time.Time),
+}
+
+func chatMembershipVerified(chatID int64) bool {
+	chatMembership.mu.Lock()
+	defer chatMembership.mu.Unlock()
+
+	verifiedAt, exists := chatMembership.verifiedAt[chatID]
+	if !exists || time.Now().After(verifiedAt.Add(chatMembershipTTL)) {
+		delete(chatMembership.verifiedAt, chatID)
+		return false
+	}
+	return true
+}
+
+func canPostInChat(b *gotgbot.Bot, chat *gotgbot.Chat) bool {
+	if b == nil || b.User.Id == 0 || chat == nil || !utils.IsGroupLikeChat(chat.Type) {
+		return true
+	}
+	if isChatUnavailable(chat.Id) {
+		return false
+	}
+	if chatMembershipVerified(chat.Id) {
+		return true
+	}
+
+	member, err := b.GetChatMember(chat.Id, b.User.Id, nil)
+	if err != nil {
+		if isChatUnavailableError(err) {
+			blockChat(chat.Id, err.Error())
+			return false
+		}
+		return true
+	}
+
+	switch status := member.GetStatus(); status {
+	case gotgbot.ChatMemberStatusKicked, gotgbot.ChatMemberStatusLeft:
+		blockChat(chat.Id, "bot status is "+status)
+		return false
+	}
+
+	chatMembership.mu.Lock()
+	chatMembership.verifiedAt[chat.Id] = time.Now()
+	chatMembership.mu.Unlock()
+	return true
+}
+
+func blockChat(chatID int64, reason string) {
+	markChatUnavailable(chatID)
+	slog.Info("Bot can't post in this chat, skipping media processing", "ChatID", chatID, "reason", reason)
+}
+
+func clearChatBlock(chatID int64) {
+	unavailableChats.mu.Lock()
+	delete(unavailableChats.until, chatID)
+	unavailableChats.mu.Unlock()
+
+	chatMembership.mu.Lock()
+	chatMembership.verifiedAt[chatID] = time.Now()
+	chatMembership.mu.Unlock()
+}
+
+func myChatMemberHandler(b *gotgbot.Bot, ctx *ext.Context) error {
+	update := ctx.MyChatMember
+	if update == nil || b.User.Id == 0 {
+		return nil
+	}
+	if update.NewChatMember.GetUser().Id != b.User.Id {
+		return nil
+	}
+
+	switch status := update.NewChatMember.GetStatus(); status {
+	case gotgbot.ChatMemberStatusKicked, gotgbot.ChatMemberStatusLeft:
+		blockChat(update.Chat.Id, "bot membership changed to "+status)
+	default:
+		clearChatBlock(update.Chat.Id)
+	}
+	return nil
 }
 
 type MediaHandler struct {
@@ -230,6 +364,31 @@ func isIgnorableMediaSendError(err error) bool {
 	}
 
 	for _, expected := range ignorableErrors {
+		if strings.Contains(errMsg, expected) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isChatUnavailableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	errMsg := strings.ToLower(err.Error())
+	unavailableErrors := []string{
+		"bot was kicked",
+		"bot is not a member",
+		"bot was blocked by the user",
+		"chat not found",
+		"group chat was deleted",
+		"chat_write_forbidden",
+		"have no rights to send",
+		"user is deactivated",
+	}
+
+	for _, expected := range unavailableErrors {
 		if strings.Contains(errMsg, expected) {
 			return true
 		}
@@ -586,6 +745,9 @@ func mediaDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil || !shouldProcessMedia(ctx.EffectiveMessage) {
 		return nil
 	}
+	if !canPostInChat(b, &ctx.EffectiveMessage.Chat) {
+		return nil
+	}
 	i18n := localization.Get(ctx)
 	url, found := extractURL(ctx.EffectiveMessage.Text)
 	if !found {
@@ -634,6 +796,10 @@ func mediaDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(string, ...map[string]any) string) downloadResult {
+	if ctx.EffectiveMessage != nil && !canPostInChat(b, &ctx.EffectiveMessage.Chat) {
+		return downloadResult{}
+	}
+
 	postInfo := processMedia(url, downloader.Options{BotPremium: b.User.IsPremium})
 	defer func() {
 		if postInfo.Cleanup != nil {
@@ -734,10 +900,14 @@ func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.Post
 		}
 
 		if err != nil {
+			if isChatUnavailableError(err) {
+				blockChat(ctx.EffectiveMessage.Chat.Id, err.Error())
+				return allSent
+			}
 			if isIgnorableMediaSendError(err) {
 				continue
 			}
-			slog.Error("Couldn't send media batch", "postUrl", url, "error", err.Error(), "batch", i/10+1)
+			slog.Error("Couldn't send media batch", "ChatID", ctx.EffectiveMessage.Chat.Id, "postUrl", url, "error", err.Error(), "batch", i/10+1)
 			continue
 		}
 		allSent = append(allSent, sent...)
@@ -1009,6 +1179,9 @@ func youtubeDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil {
 		return nil
 	}
+	if !canPostInChat(b, &ctx.EffectiveMessage.Chat) {
+		return nil
+	}
 	i18n := localization.Get(ctx)
 	var videoURL string
 	if ctx.EffectiveMessage.ReplyToMessage != nil && ctx.EffectiveMessage.ReplyToMessage.Text != "" {
@@ -1067,6 +1240,9 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	chat := ctx.CallbackQuery.Message.GetChat()
+	if !canPostInChat(b, &chat) {
+		return nil
+	}
 	messageID := ctx.CallbackQuery.Message.GetMessageId()
 	i18n := localization.Get(ctx)
 	data := strings.Split(ctx.CallbackQuery.Data, "|")
@@ -1161,6 +1337,10 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 
 func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.CallbackQuery == nil || ctx.CallbackQuery.Message == nil {
+		return nil
+	}
+	callbackChat := ctx.CallbackQuery.Message.GetChat()
+	if !canPostInChat(b, &callbackChat) {
 		return nil
 	}
 	i18n := localization.Get(ctx)
@@ -1319,6 +1499,7 @@ func Load(dispatcher *ext.Dispatcher) {
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("_aud"), youtubeDownloadCallback))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("_qvid"), variantDownloadCallback))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("_bvid"), variantDownloadCallback))
+	dispatcher.AddHandler(handlers.NewMyChatMember(nil, myChatMemberHandler))
 
 	utils.SaveHelp("medias")
 }
