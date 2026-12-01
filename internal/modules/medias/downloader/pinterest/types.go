@@ -9,7 +9,9 @@ type Handler struct {
 var (
 	pinURLRegex    = regexp.MustCompile(`pinterest\.com/pin/(\d+)`)
 	shortLinkRegex = regexp.MustCompile(`pinterest\.com/url_shortener/([A-Za-z0-9_-]+)/redirect`)
-	relayDataRegex = regexp.MustCompile(`(?s)__PWS_RELAY_REGISTER_COMPLETED_REQUEST__\("[^"]*",\s*(\{"data":\s*\{.+?\})\)\s*;?\s*</script>`)
+	ldJSONRegex    = regexp.MustCompile(`(?s)<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>`)
+	metaTagRegex   = regexp.MustCompile(`(?s)<meta\s[^>]*>`)
+	metaAttrRegex  = regexp.MustCompile(`([\w:-]+)="([^"]*)"`)
 )
 
 type RelayResponse struct {

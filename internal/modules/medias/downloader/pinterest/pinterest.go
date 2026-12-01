@@ -9,11 +9,17 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
+)
+
+const (
+	pinFetchAttempts = 4
+	pinFetchDelay    = 300 * time.Millisecond
 )
 
 func Handle(text string, _ downloader.Options) downloader.PostInfo {
@@ -97,30 +103,36 @@ func (h *Handler) resolveShortLink(shortID string) string {
 }
 
 func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func()) {
-	htmlBody, err := h.fetchPinHTML()
-	if err != nil {
-		slog.Error("Failed to fetch Pinterest pin page", "Post", h.postID, "Error", err.Error())
-		return nil, "", nil
-	}
+	var lastBody []byte
 
-	pinData := h.extractPinData(htmlBody)
-	if pinData == nil {
-		htmlBody, err = h.fetchPinHTML()
+	for attempt := 1; attempt <= pinFetchAttempts; attempt++ {
+		htmlBody, err := h.fetchPinHTML()
 		if err != nil {
-			slog.Error("Failed to refetch Pinterest pin page", "Post", h.postID, "Error", err.Error())
+			slog.Error("Failed to fetch Pinterest pin page", "Post", h.postID, "Attempt", attempt, "Error", err.Error())
+			continue
+		}
+		lastBody = htmlBody
+
+		if pinData := h.extractPinData(htmlBody); pinData != nil {
+			if medias, cleanup := h.processPinMedia(pinData); medias != nil {
+				return medias, getCaption(pinData), cleanup
+			}
 			return nil, "", nil
 		}
-		pinData = h.extractPinData(htmlBody)
-	}
-	if pinData == nil {
-		slog.Error("Failed to extract Pinterest pin data", "Post", h.postID)
-		return nil, "", nil
+
+		if attempt < pinFetchAttempts {
+			time.Sleep(pinFetchDelay)
+		}
 	}
 
-	if medias, cleanup := h.processPinMedia(pinData); medias != nil {
-		return medias, getCaption(pinData), cleanup
+	if pinData := h.extractMetadataPinData(lastBody); pinData != nil {
+		if medias, cleanup := h.processPinMedia(pinData); medias != nil {
+			slog.Info("Pinterest pin data recovered from page metadata", "Post", h.postID)
+			return medias, getCaption(pinData), cleanup
+		}
 	}
 
+	slog.Error("Failed to extract Pinterest pin data", "Post", h.postID)
 	return nil, "", nil
 }
 
@@ -142,26 +154,25 @@ func (h *Handler) fetchPinHTML() ([]byte, error) {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
 
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("unexpected status %d with %d bytes", response.StatusCode, len(body))
+	}
+
 	return body, nil
 }
 
 func (h *Handler) extractPinData(htmlBody []byte) *PinData {
-	matches := relayDataRegex.FindAllSubmatch(htmlBody, -1)
-	if len(matches) == 0 {
-		slog.Error("No __PWS_RELAY_REGISTER_COMPLETED_REQUEST__ found in HTML", "Post", h.postID)
+	payloads := extractRelayPayloads(htmlBody)
+	if len(payloads) == 0 {
 		return nil
 	}
 
 	merged := &PinData{}
 	found := false
 
-	for _, match := range matches {
-		if len(match) < 2 {
-			continue
-		}
-
+	for _, payload := range payloads {
 		var relay RelayResponse
-		if err := json.Unmarshal(match[1], &relay); err != nil {
+		if err := json.Unmarshal(payload, &relay); err != nil {
 			slog.Error("Failed to unmarshal Pinterest relay data", "Post", h.postID, "Error", err.Error())
 			continue
 		}
@@ -178,6 +189,200 @@ func (h *Handler) extractPinData(htmlBody []byte) *PinData {
 	}
 
 	return merged
+}
+
+func extractRelayPayloads(htmlBody []byte) [][]byte {
+	const marker = "__PWS_RELAY_REGISTER_COMPLETED_REQUEST__"
+
+	var payloads [][]byte
+	for offset := 0; offset < len(htmlBody); {
+		index := bytes.Index(htmlBody[offset:], []byte(marker))
+		if index < 0 {
+			break
+		}
+
+		position := offset + index + len(marker)
+		offset = position
+
+		callStart := bytes.IndexByte(htmlBody[position:], '(')
+		if callStart < 0 {
+			break
+		}
+		position += callStart + 1
+
+		position = skipSpace(htmlBody, position)
+		if position >= len(htmlBody) || htmlBody[position] != '"' {
+			continue
+		}
+		position = skipQuoted(htmlBody, position)
+		position = skipSpace(htmlBody, position)
+		if position >= len(htmlBody) || htmlBody[position] != ',' {
+			continue
+		}
+		position = skipSpace(htmlBody, position+1)
+
+		end := jsonValueEnd(htmlBody, position)
+		if end <= position {
+			continue
+		}
+
+		payloads = append(payloads, htmlBody[position:end])
+		offset = end
+	}
+
+	return payloads
+}
+
+func skipSpace(data []byte, position int) int {
+	for position < len(data) {
+		switch data[position] {
+		case ' ', '\t', '\n', '\r':
+			position++
+		default:
+			return position
+		}
+	}
+	return position
+}
+
+func skipQuoted(data []byte, position int) int {
+	position++
+	for position < len(data) {
+		switch data[position] {
+		case '\\':
+			position += 2
+		case '"':
+			return position + 1
+		default:
+			position++
+		}
+	}
+	return len(data)
+}
+
+func jsonValueEnd(data []byte, position int) int {
+	if position >= len(data) {
+		return position
+	}
+
+	var open, close byte
+	switch data[position] {
+	case '{':
+		open, close = '{', '}'
+	case '[':
+		open, close = '[', ']'
+	case '"':
+		return skipQuoted(data, position)
+	default:
+		return position
+	}
+
+	depth := 0
+	for i := position; i < len(data); i++ {
+		switch data[i] {
+		case '"':
+			i = skipQuoted(data, i) - 1
+		case open:
+			depth++
+		case close:
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(data)
+}
+
+type leafMetadata struct {
+	Headline    string `json:"headline"`
+	ArticleBody string `json:"articleBody"`
+	Image       any    `json:"image"`
+	Author      struct {
+		AlternateName string `json:"alternateName"`
+	} `json:"author"`
+}
+
+func (h *Handler) extractMetadataPinData(htmlBody []byte) *PinData {
+	if len(htmlBody) == 0 {
+		return nil
+	}
+
+	for _, match := range ldJSONRegex.FindAllSubmatch(htmlBody, -1) {
+		if len(match) < 2 {
+			continue
+		}
+
+		var metadata leafMetadata
+		if err := json.Unmarshal(match[1], &metadata); err != nil {
+			continue
+		}
+
+		imageURL := firstURL(metadata.Image)
+		if imageURL == "" {
+			continue
+		}
+
+		pinData := &PinData{
+			ImagesOrig:  &ImageDetails{URL: imageURL},
+			Title:       metadata.Headline,
+			Description: metadata.ArticleBody,
+		}
+		if metadata.Author.AlternateName != "" {
+			pinData.Pinner = &Pinner{Username: metadata.Author.AlternateName}
+		}
+		return pinData
+	}
+
+	imageURL := htmlMetaContent(htmlBody, "og:image")
+	if imageURL == "" {
+		return nil
+	}
+
+	return &PinData{
+		ImagesOrig: &ImageDetails{URL: imageURL},
+		Title:      htmlMetaContent(htmlBody, "og:title"),
+	}
+}
+
+func firstURL(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case []any:
+		for _, item := range v {
+			if url := firstURL(item); url != "" {
+				return url
+			}
+		}
+	case map[string]any:
+		url, _ := v["url"].(string)
+		return url
+	}
+	return ""
+}
+
+func htmlMetaContent(htmlBody []byte, property string) string {
+	for _, tag := range metaTagRegex.FindAll(htmlBody, -1) {
+		matched := false
+		content := ""
+		for _, attribute := range metaAttrRegex.FindAllSubmatch(tag, -1) {
+			name := string(attribute[1])
+			value := html.UnescapeString(string(attribute[2]))
+			switch name {
+			case "property", "name":
+				if value == property {
+					matched = true
+				}
+			case "content":
+				content = value
+			}
+		}
+		if matched && content != "" {
+			return content
+		}
+	}
+	return ""
 }
 
 func mergePinData(dst, src *PinData) {
