@@ -645,7 +645,7 @@ func sendLastfmMessage(b *gotgbot.Bot, ctx *ext.Context, methodType string) erro
 	}
 
 	i18n := localization.Get(ctx)
-	text, isError := lastfm(ctx, methodType)
+	text, isError := lastfm(ctx, methodType, i18n, "")
 	opts := &gotgbot.SendMessageOpts{
 		ParseMode: gotgbot.ParseModeHTML,
 		LinkPreviewOptions: &gotgbot.LinkPreviewOptions{
@@ -678,7 +678,7 @@ func LastfmInline(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	text, isError := lastfm(ctx, ctx.ChosenInlineResult.ResultId)
+	text, isError := lastfm(ctx, ctx.ChosenInlineResult.ResultId, i18n, lastFMUsername)
 	opts := &gotgbot.EditMessageTextOpts{
 		InlineMessageId: ctx.ChosenInlineResult.InlineMessageId,
 		ParseMode:       gotgbot.ParseModeHTML,
@@ -696,15 +696,17 @@ func LastfmInline(b *gotgbot.Bot, ctx *ext.Context) error {
 	return nil
 }
 
-func lastfm(ctx *ext.Context, methodType string) (string, bool) {
-	i18n := localization.Get(ctx)
+func lastfm(ctx *ext.Context, methodType string, i18n func(string, ...map[string]any) string, lastFMUsername string) (string, bool) {
 	if ctx.EffectiveUser == nil {
 		return i18n("lastfm-username-not-found"), false
 	}
 
-	lastFMUsername, err := getUserLastFMUsername(ctx.EffectiveUser.Id)
-	if err != nil {
-		return i18n("lastfm-username-not-found"), false
+	if lastFMUsername == "" {
+		var err error
+		lastFMUsername, err = getUserLastFMUsername(ctx.EffectiveUser.Id)
+		if err != nil {
+			return i18n("lastfm-username-not-found"), false
+		}
 	}
 
 	recentTracks, err := lastFM.GetRecentTrack(methodType, lastFMUsername)

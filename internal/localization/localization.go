@@ -26,7 +26,44 @@ var (
 	langBundlesMutex sync.RWMutex
 	loadedLocales    []string
 	localesMutex     sync.Mutex
+
+	langCacheMu   sync.RWMutex
+	langCacheDB   *sql.DB
+	chatLangCache = make(map[int64]string)
+	userLangCache = make(map[int64]string)
 )
+
+func getCachedLanguage(chatID int64, isGroup bool) (string, bool) {
+	langCacheMu.RLock()
+	if langCacheDB != database.DB {
+		langCacheMu.RUnlock()
+		return "", false
+	}
+	var lang string
+	var ok bool
+	if isGroup {
+		lang, ok = chatLangCache[chatID]
+	} else {
+		lang, ok = userLangCache[chatID]
+	}
+	langCacheMu.RUnlock()
+	return lang, ok
+}
+
+func SetCachedLanguage(chatID int64, isGroup bool, lang string) {
+	langCacheMu.Lock()
+	if langCacheDB != database.DB {
+		clear(chatLangCache)
+		clear(userLangCache)
+		langCacheDB = database.DB
+	}
+	if isGroup {
+		chatLangCache[chatID] = lang
+	} else {
+		userLangCache[chatID] = lang
+	}
+	langCacheMu.Unlock()
+}
 
 func LoadLanguages() error {
 	dir := "internal/localization/locales"
@@ -124,8 +161,13 @@ func GetChatLanguage(update *gotgbot.Update) (string, error) {
 		return "", errors.New("invalid update")
 	}
 
+	isGroup := chatType == gotgbot.ChatTypeGroup || chatType == gotgbot.ChatTypeSupergroup
+	if lang, ok := getCachedLanguage(chatID, isGroup); ok {
+		return lang, nil
+	}
+
 	var query string
-	if chatType == gotgbot.ChatTypeGroup || chatType == gotgbot.ChatTypeSupergroup {
+	if isGroup {
 		query = "SELECT language FROM chats WHERE id = ?;"
 	} else {
 		query = "SELECT language FROM users WHERE id = ?;"
@@ -137,23 +179,25 @@ func GetChatLanguage(update *gotgbot.Update) (string, error) {
 		return "", fmt.Errorf("failed to get language for chat ID %d: %w", chatID, err)
 	}
 
+	SetCachedLanguage(chatID, isGroup, language)
 	return language, nil
 }
 
 func Get(ctx *ext.Context) func(string, ...map[string]any) string {
-	// Resolve language once per update to avoid repeated DB queries.
 	lang, err := GetChatLanguage(ctx.Update)
 	if err != nil {
 		slog.Error(err.Error())
 		lang = defaultLanguage
 	}
 
-	return bundleFor(lang)
+	return BundleFor(lang)
 }
 
-// GetForUser returns the localization function for a specific user, used for
-// messages the bot sends proactively (eg referral notifications).
 func GetForUser(userID int64) func(string, ...map[string]any) string {
+	if lang, ok := getCachedLanguage(userID, false); ok {
+		return BundleFor(lang)
+	}
+
 	var lang string
 	err := database.DB.QueryRow("SELECT language FROM users WHERE id = ?", userID).Scan(&lang)
 	if err != nil {
@@ -161,11 +205,13 @@ func GetForUser(userID int64) func(string, ...map[string]any) string {
 			slog.Error("Couldn't get user language", "UserID", userID, "Error", err.Error())
 		}
 		lang = defaultLanguage
+	} else {
+		SetCachedLanguage(userID, false, lang)
 	}
-	return bundleFor(lang)
+	return BundleFor(lang)
 }
 
-func bundleFor(lang string) func(string, ...map[string]any) string {
+func BundleFor(lang string) func(string, ...map[string]any) string {
 	langBundlesMutex.RLock()
 	bundle, ok := LangBundles[lang]
 	if !ok {

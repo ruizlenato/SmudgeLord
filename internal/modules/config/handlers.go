@@ -205,6 +205,8 @@ func setLanguageCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	if _, err := database.DB.Exec(dbQuery, lang, chat.Id); err != nil {
 		slog.Error("Couldn't update language", "ChatID", chat.Id, "Error", err.Error())
+	} else {
+		localization.SetCachedLanguage(chat.Id, chat.Type != gotgbot.ChatTypePrivate, lang)
 	}
 
 	buttons := make([][]gotgbot.InlineKeyboardButton, 0, 1)

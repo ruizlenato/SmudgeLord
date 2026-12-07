@@ -235,15 +235,14 @@ func weatherHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	msg := ctx.EffectiveMessage
-	i18n := localization.Get(ctx)
+	chatLang, langErr := localization.GetChatLanguage(ctx.Update)
+	i18n := localization.BundleFor(chatLang)
 	fields := strings.Fields(msg.GetText())
 	if len(fields) <= 1 {
 		_, _ = b.SendMessage(msg.Chat.Id, i18n("weather-no-location-provided"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, ReplyParameters: &gotgbot.ReplyParameters{MessageId: msg.MessageId}})
 		return nil
 	}
-
-	chatLang, err := localization.GetChatLanguage(ctx.Update)
-	if err != nil {
+	if langErr != nil {
 		return nil
 	}
 
@@ -275,11 +274,11 @@ func callbackWeather(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	i18n := localization.Get(ctx)
 	chatLang, err := localization.GetChatLanguage(ctx.Update)
 	if err != nil {
 		return nil
 	}
+	i18n := localization.BundleFor(chatLang)
 
 	callbackData := strings.Split(ctx.CallbackQuery.Data, "|")
 	if len(callbackData) < 3 {
@@ -332,11 +331,11 @@ func weatherInlineQuery(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	i18n := localization.Get(ctx)
 	chatLang, err := localization.GetChatLanguage(ctx.Update)
 	if err != nil {
 		chatLang = "en"
 	}
+	i18n := localization.BundleFor(chatLang)
 
 	query := strings.TrimSpace(ctx.InlineQuery.Query)
 	if strings.HasPrefix(query, "weather") {
@@ -374,12 +373,12 @@ func weatherInlineQuery(b *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func WeatherInline(b *gotgbot.Bot, ctx *ext.Context, geocode string) error {
-	i18n := localization.Get(ctx)
 	chatLang, err := localization.GetChatLanguage(ctx.Update)
 	if err != nil {
 		slog.Error("Couldn't get chat language", "error", err.Error())
 		return nil
 	}
+	i18n := localization.BundleFor(chatLang)
 
 	weatherResultData, err := weatherSearchResult(geocode, strings.Split(chatLang, "-")[0], i18n)
 	if err != nil {
@@ -424,7 +423,6 @@ func slapHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	i18n := localization.Get(ctx)
 	if ctx.EffectiveMessage.ReplyToMessage == nil || ctx.EffectiveMessage.ReplyToMessage.From == nil {
 		return nil
 	}
@@ -433,6 +431,8 @@ func slapHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if targetUser.Id == ctx.EffectiveUser.Id {
 		return nil
 	}
+
+	i18n := localization.Get(ctx)
 
 	userName := utils.EscapeHTML(ctx.EffectiveUser.FirstName)
 	targetName := utils.EscapeHTML(targetUser.FirstName)
