@@ -13,7 +13,7 @@ func (e *DiskSpaceError) Error() string {
 	return fmt.Sprintf("insufficient disk space: needed at least %d bytes, but only %d bytes are free", e.Needed, e.Free)
 }
 
-func checkDiskSpace(neededBytes int64) error {
+func CheckDiskSpace(neededBytes int64) error {
 	if neededBytes <= 0 {
 		return nil
 	}
