@@ -383,9 +383,10 @@ func prepareStickerUpload(b *gotgbot.Bot, userID int64, fileID, stickerType, sti
 	if err != nil {
 		return "", fmt.Errorf("read source file body: %w", err)
 	}
+	var stickerExt string
 	switch stickerAction {
 	case "resize":
-		bodyBytes, err = utils.ResizeSticker(bodyBytes)
+		bodyBytes, stickerExt, err = utils.ResizeSticker(bodyBytes)
 		if err != nil {
 			return "", fmt.Errorf("resize sticker media: %w", err)
 		}
@@ -396,11 +397,14 @@ func prepareStickerUpload(b *gotgbot.Bot, userID int64, fileID, stickerType, sti
 		}
 	}
 
+	if stickerType == "static" && len(bodyBytes) > utils.MaxStaticStickerBytes {
+		return "", fmt.Errorf("static sticker too big after processing: %d bytes (limit: %d)", len(bodyBytes), utils.MaxStaticStickerBytes)
+	}
 	if stickerType == "video" && len(bodyBytes) > maxVideoStickerBytes {
 		return "", fmt.Errorf("video sticker too big after processing: %d bytes (limit: %d)", len(bodyBytes), maxVideoStickerBytes)
 	}
 
-	stickerFilename := normalizeStickerFilename(filepath.Base(file.FilePath), stickerAction)
+	stickerFilename := normalizeStickerFilename(filepath.Base(file.FilePath), stickerAction, stickerExt)
 	uploaded, err := b.UploadStickerFile(userID, gotgbot.InputFileByReader(stickerFilename, bytes.NewReader(bodyBytes)), stickerType, nil)
 	if err != nil {
 		return "", fmt.Errorf("uploadStickerFile (%s, %d bytes): %w", stickerType, len(bodyBytes), err)
@@ -1301,7 +1305,10 @@ func getFileIDAndType(media *gotgbot.Message) (string, string, string) {
 	return "", "", ""
 }
 
-func normalizeStickerFilename(filename, stickerAction string) string {
+func normalizeStickerFilename(filename, stickerAction, ext string) string {
+	if ext != "" {
+		return strings.TrimSuffix(filename, filepath.Ext(filename)) + ext
+	}
 	if stickerAction == "resize" && filepath.Ext(filename) != ".webp" && filepath.Ext(filename) != ".png" {
 		return strings.TrimSuffix(filename, filepath.Ext(filename)) + ".png"
 	}

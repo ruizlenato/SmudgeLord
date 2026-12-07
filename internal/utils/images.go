@@ -2,27 +2,81 @@ package utils
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
+	"math"
+	"os/exec"
+	"strconv"
 
 	"github.com/anthonynsimon/bild/transform"
 	"golang.org/x/image/webp"
 )
 
-func ResizeSticker(input []byte) ([]byte, error) {
-	img, _, err := image.Decode(bytes.NewReader(input))
+const MaxStaticStickerBytes = 512 * 1024
+
+func ResizeSticker(input []byte) ([]byte, string, error) {
+	img, err := decodeImage(bytes.NewReader(input))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	resizedImg := transform.Resize(img, 512, 512, transform.Lanczos)
+
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	var targetW, targetH int
+	if w >= h {
+		targetW = 512
+		targetH = max(1, int(math.Round(float64(h)*512.0/float64(w))))
+	} else {
+		targetH = 512
+		targetW = max(1, int(math.Round(float64(w)*512.0/float64(h))))
+	}
+	resizedImg := transform.Resize(img, targetW, targetH, transform.Lanczos)
 
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, resizedImg); err != nil {
-		return nil, err
+	encoder := png.Encoder{CompressionLevel: png.BestCompression}
+	if err := encoder.Encode(&buf, resizedImg); err != nil {
+		return nil, "", err
 	}
 
-	return buf.Bytes(), nil
+	pngBytes := buf.Bytes()
+	if len(pngBytes) <= MaxStaticStickerBytes {
+		return pngBytes, ".png", nil
+	}
+
+	webpBytes, err := encodeStickerWebP(pngBytes)
+	if err != nil {
+		return nil, "", err
+	}
+	return webpBytes, ".webp", nil
+}
+
+func encodeStickerWebP(pngBytes []byte) ([]byte, error) {
+	qualities := []int{90, 80, 70, 60, 50}
+	var lastSize int
+	for _, quality := range qualities {
+		cmd := exec.Command(
+			"ffmpeg", "-loglevel", "error",
+			"-f", "png_pipe", "-i", "pipe:0",
+			"-c:v", "libwebp",
+			"-quality", strconv.Itoa(quality),
+			"-compression_level", "6",
+			"-f", "webp", "pipe:1",
+		)
+		cmd.Stdin = bytes.NewReader(pngBytes)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("ffmpeg webp encode (q=%d): %w: %s", quality, err, stderr.String())
+		}
+		lastSize = stdout.Len()
+		if lastSize > 0 && lastSize <= MaxStaticStickerBytes {
+			return stdout.Bytes(), nil
+		}
+	}
+	return nil, fmt.Errorf("static sticker too big after webp compression: %d bytes (limit: %d)", lastSize, MaxStaticStickerBytes)
 }
 
 func processThumbnailImage(img image.Image) ([]byte, error) {
