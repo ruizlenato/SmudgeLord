@@ -165,11 +165,6 @@ type YouTube struct {
 	Caption string `json:"caption"`
 }
 
-type InputMedia struct {
-	File      []byte
-	Thumbnail []byte
-}
-
 type FileTooLargeError struct {
 	Size            int64
 	MaxSize         int64
