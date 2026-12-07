@@ -1294,12 +1294,15 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		_, _ = b.DeleteMessageWithContext(context.Background(), chat.Id, messageID, nil)
 		return nil
 	}
-	fileBytes, video, err := youtube.Downloader(data)
+	mediaFile, cleanup, video, err := youtube.Downloader(data)
 	if err != nil {
 		errorID := utils.NewUserErrorID(ctx.CallbackQuery.From.Id)
 		utils.LogErrorWithID("Failed to download youtube media", errorID, err, "videoID", data[1])
 		_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{Text: utils.BuildErrorReportMessage(i18n, "youtube-error-summary", errorID), ChatId: chat.Id, MessageId: messageID, ParseMode: gotgbot.ParseModeHTML, ReplyMarkup: utils.ErrorReportKeyboard(i18n)})
 		return nil
+	}
+	if cleanup != nil {
+		defer cleanup()
 	}
 	itag, _ := strconv.Atoi(data[2])
 	_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{Text: i18n("uploading"), ChatId: chat.Id, MessageId: messageID, ParseMode: gotgbot.ParseModeHTML})
@@ -1316,7 +1319,7 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	switch data[0] {
 	case "_aud":
 		waitForMediaSendSlot(chat.Id)
-		sent, err = b.SendAudioWithContext(context.Background(), chat.Id, gotgbot.InputFileByReader(filename, bytes.NewReader(fileBytes)), &gotgbot.SendAudioOpts{
+		sent, err = b.SendAudioWithContext(context.Background(), chat.Id, gotgbot.InputFileByReader(filename, mediaFile), &gotgbot.SendAudioOpts{
 			Caption:         caption,
 			ParseMode:       gotgbot.ParseModeHTML,
 			Performer:       video.Author,
@@ -1326,7 +1329,7 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		})
 	case "_vid":
 		waitForMediaSendSlot(chat.Id)
-		sent, err = b.SendVideoWithContext(context.Background(), chat.Id, gotgbot.InputFileByReader(filename, bytes.NewReader(fileBytes)), &gotgbot.SendVideoOpts{
+		sent, err = b.SendVideoWithContext(context.Background(), chat.Id, gotgbot.InputFileByReader(filename, mediaFile), &gotgbot.SendVideoOpts{
 			Caption:           caption,
 			ParseMode:         gotgbot.ParseModeHTML,
 			SupportsStreaming: true,

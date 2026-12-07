@@ -4,12 +4,13 @@ package youtube
 import (
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -21,9 +22,19 @@ import (
 )
 
 const (
-	maxRetries    = 5
-	retryDelay    = 2 * time.Second
-	maxRetryDelay = 30 * time.Second
+	maxRetries         = 5
+	retryDelay         = 2 * time.Second
+	maxRetryDelay      = 30 * time.Second
+	clientCacheTTL     = 5 * time.Minute
+	proxyRetryCooldown = 2 * time.Minute
+)
+
+var (
+	ytClientMu        sync.Mutex
+	cachedYTClient    *youtubedl.Client
+	cachedYTClientExp time.Time
+	proxyHTTPClients  = make(map[string]*http.Client)
+	failedProxyUntil  = make(map[string]time.Time)
 )
 
 func getVideoFormat(video *youtubedl.Video, itag int) (*youtubedl.Format, error) {
@@ -46,33 +57,104 @@ func getVideoFormat(video *youtubedl.Video, itag int) (*youtubedl.Format, error)
 	return &formats[0], nil
 }
 
+func getOrCreateProxyHTTPClient(proxy string) (*http.Client, error) {
+	ytClientMu.Lock()
+	if client, exists := proxyHTTPClients[proxy]; exists {
+		ytClientMu.Unlock()
+		return client, nil
+	}
+	ytClientMu.Unlock()
+
+	proxyURL, err := url.Parse(proxy)
+	if err != nil {
+		return nil, err
+	}
+
+	client := &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyURL(proxyURL),
+			ResponseHeaderTimeout: 30 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+		},
+		Timeout: 120 * time.Second,
+	}
+
+	ytClientMu.Lock()
+	if existing, exists := proxyHTTPClients[proxy]; exists {
+		ytClientMu.Unlock()
+		return existing, nil
+	}
+	proxyHTTPClients[proxy] = client
+	ytClientMu.Unlock()
+	return client, nil
+}
+
+func isProxyInCooldown(proxy string) bool {
+	ytClientMu.Lock()
+	defer ytClientMu.Unlock()
+	until, exists := failedProxyUntil[proxy]
+	if !exists {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(failedProxyUntil, proxy)
+		return false
+	}
+	return true
+}
+
+func markProxyFailed(proxy string) {
+	ytClientMu.Lock()
+	failedProxyUntil[proxy] = time.Now().Add(proxyRetryCooldown)
+	ytClientMu.Unlock()
+}
+
+func storeCachedYoutubeClient(client *youtubedl.Client) {
+	ytClientMu.Lock()
+	cachedYTClient = client
+	cachedYTClientExp = time.Now().Add(clientCacheTTL)
+	ytClientMu.Unlock()
+}
+
+func invalidateYoutubeClient() {
+	ytClientMu.Lock()
+	cachedYTClient = nil
+	cachedYTClientExp = time.Time{}
+	ytClientMu.Unlock()
+}
+
 func ConfigureYoutubeClient() *youtubedl.Client {
+	ytClientMu.Lock()
+	if cachedYTClient != nil && time.Now().Before(cachedYTClientExp) {
+		client := cachedYTClient
+		ytClientMu.Unlock()
+		return client
+	}
+	ytClientMu.Unlock()
+
 	if len(config.Socks5Proxies) == 0 {
 		ytClient, err := youtubedl.New()
 		if err != nil {
 			slog.Error("Couldn't create youtube-dl client", "Error", err.Error())
 			return nil
 		}
+		storeCachedYoutubeClient(ytClient)
 		return ytClient
 	}
 
 	var lastErr error
 	for index, proxy := range config.Socks5Proxies {
-		proxyURL, parseErr := url.Parse(proxy)
-		if parseErr != nil {
-			slog.Error("Couldn't parse proxy URL", "Proxy", proxy, "Index", index, "Error", parseErr.Error())
-			lastErr = parseErr
+		if isProxyInCooldown(proxy) {
 			continue
 		}
 
-		httpClient := &http.Client{
-			Transport: &http.Transport{
-				Proxy:                 http.ProxyURL(proxyURL),
-				ResponseHeaderTimeout: 30 * time.Second,
-				IdleConnTimeout:       90 * time.Second,
-				TLSHandshakeTimeout:   10 * time.Second,
-			},
-			Timeout: 120 * time.Second,
+		httpClient, parseErr := getOrCreateProxyHTTPClient(proxy)
+		if parseErr != nil {
+			slog.Error("Couldn't parse proxy URL", "Proxy", proxy, "Index", index, "Error", parseErr.Error())
+			markProxyFailed(proxy)
+			lastErr = parseErr
+			continue
 		}
 
 		ytClient, err := utils.RetryWithBackoff(
@@ -89,10 +171,12 @@ func ConfigureYoutubeClient() *youtubedl.Client {
 				"Proxy", proxy,
 				"Index", index,
 				"Error", err.Error())
+			markProxyFailed(proxy)
 			lastErr = err
 			continue
 		}
 
+		storeCachedYoutubeClient(ytClient)
 		return ytClient
 	}
 
@@ -107,23 +191,40 @@ func ConfigureYoutubeClient() *youtubedl.Client {
 		return nil
 	}
 
+	storeCachedYoutubeClient(ytClient)
 	return ytClient
 }
 
-func downloadStream(youtubeClient *youtubedl.Client, video *youtubedl.Video, format *youtubedl.Format) ([]byte, error) {
-	result, err := utils.RetryWithBackoff(
-		func() ([]byte, error) {
-			stream, _, err := youtubeClient.GetStream(video, format)
-			if err != nil {
-				return nil, err
-			}
-			defer stream.Close()
+func downloadStreamToFile(youtubeClient *youtubedl.Client, video *youtubedl.Video, format *youtubedl.Format) (*os.File, func(), error) {
+	if format.ContentLength > 0 {
+		if err := downloader.CheckDiskSpace(format.ContentLength); err != nil {
+			return nil, nil, err
+		}
+	}
 
-			var buf strings.Builder
-			if _, err := io.Copy(&buf, stream); err != nil {
-				return nil, err
+	type spooledStream struct {
+		file    *os.File
+		cleanup func()
+	}
+
+	result, err := utils.RetryWithBackoff(
+		func() (spooledStream, error) {
+			stream, size, err := youtubeClient.GetStream(video, format)
+			if err != nil {
+				return spooledStream{}, err
 			}
-			return []byte(buf.String()), nil
+			if size > 0 {
+				if err := downloader.CheckDiskSpace(size); err != nil {
+					stream.Close()
+					return spooledStream{}, err
+				}
+			}
+
+			file, cleanup, err := downloader.SpoolToTempFile(stream)
+			if err != nil {
+				return spooledStream{}, err
+			}
+			return spooledStream{file: file, cleanup: cleanup}, nil
 		},
 		maxRetries,
 		retryDelay,
@@ -132,72 +233,96 @@ func downloadStream(youtubeClient *youtubedl.Client, video *youtubedl.Video, for
 	)
 
 	if err != nil {
-		return nil, errors.New("YouTube — Failed after max retries")
+		var diskErr *downloader.DiskSpaceError
+		if errors.As(err, &diskErr) {
+			return nil, nil, err
+		}
+		return nil, nil, errors.New("YouTube — Failed after max retries")
 	}
-	return result, nil
+	return result.file, result.cleanup, nil
 }
 
-func Downloader(callbackData []string) ([]byte, *youtubedl.Video, error) {
+func downloadAndMerge(youtubeClient *youtubedl.Client, video *youtubedl.Video, videoFormat, audioFormat *youtubedl.Format) (*os.File, func(), error) {
+	var (
+		videoTmp, audioTmp         *os.File
+		videoCleanup, audioCleanup func()
+		videoErr, audioErr         error
+		wg                         sync.WaitGroup
+	)
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		videoTmp, videoCleanup, videoErr = downloadStreamToFile(youtubeClient, video, videoFormat)
+	}()
+	go func() {
+		defer wg.Done()
+		audioTmp, audioCleanup, audioErr = downloadStreamToFile(youtubeClient, video, audioFormat)
+	}()
+	wg.Wait()
+
+	if videoErr != nil || audioErr != nil {
+		if videoCleanup != nil {
+			videoCleanup()
+		}
+		if audioCleanup != nil {
+			audioCleanup()
+		}
+		if videoErr != nil {
+			return nil, nil, videoErr
+		}
+		return nil, nil, audioErr
+	}
+
+	mergedFile, mergedCleanup, err := downloader.MergeAudioVideoFiles(videoTmp.Name(), audioTmp.Name())
+	videoCleanup()
+	audioCleanup()
+	if err != nil {
+		return nil, nil, err
+	}
+	return mergedFile, mergedCleanup, nil
+}
+
+func Downloader(callbackData []string) (*os.File, func(), *youtubedl.Video, error) {
 	youtubeClient := ConfigureYoutubeClient()
 	if youtubeClient == nil {
-		return nil, nil, errors.New("YouTube client unavailable")
+		return nil, nil, nil, errors.New("YouTube client unavailable")
 	}
 
 	video, err := youtubeClient.GetVideo(callbackData[1])
 	if err != nil {
-		return nil, video, err
+		invalidateYoutubeClient()
+		return nil, nil, video, err
 	}
 
 	itag, _ := strconv.Atoi(callbackData[2])
 	format, err := getVideoFormat(video, itag)
 	if err != nil {
-		return nil, video, err
-	}
-
-	fileBytes, err := downloadStream(youtubeClient, video, format)
-	if err != nil {
-		slog.Error("Could't download video, all attempts failed",
-			"Error", err.Error())
-		return nil, video, err
+		return nil, nil, video, err
 	}
 
 	if callbackData[0] == "_vid" {
 		audioFormat, err := getVideoFormat(video, 140)
 		if err != nil {
-			return nil, video, err
+			return nil, nil, video, err
 		}
-		audioBytes, err := downloadStream(youtubeClient, video, audioFormat)
+		mergedFile, mergedCleanup, err := downloadAndMerge(youtubeClient, video, format, audioFormat)
 		if err != nil {
-			return nil, video, err
-		}
-
-		videoTmp, videoCleanup, err := downloader.SpoolBytesToTempFile(fileBytes)
-		if err != nil {
-			return nil, video, err
-		}
-		audioTmp, audioCleanup, err := downloader.SpoolBytesToTempFile(audioBytes)
-		if err != nil {
-			videoCleanup()
-			return nil, video, err
-		}
-
-		mergedFile, mergedCleanup, err := downloader.MergeAudioVideoFiles(videoTmp.Name(), audioTmp.Name())
-		videoCleanup()
-		audioCleanup()
-		if err != nil {
-			slog.Error("Could't merge audio and video",
+			slog.Error("Couldn't download and merge YouTube video",
 				"Error", err.Error())
-			return nil, video, err
+			return nil, nil, video, err
 		}
-		defer mergedCleanup()
-
-		fileBytes, err = io.ReadAll(mergedFile)
-		if err != nil {
-			return nil, video, err
-		}
+		return mergedFile, mergedCleanup, video, nil
 	}
 
-	return fileBytes, video, nil
+	mediaFile, cleanup, err := downloadStreamToFile(youtubeClient, video, format)
+	if err != nil {
+		slog.Error("Could't download audio, all attempts failed",
+			"Error", err.Error())
+		return nil, nil, video, err
+	}
+
+	return mediaFile, cleanup, video, nil
 }
 
 func GetBestQualityVideoStream(formats []youtubedl.Format) *youtubedl.Format {
@@ -225,6 +350,12 @@ func GetBestQualityVideoStream(formats []youtubedl.Format) *youtubedl.Format {
 }
 
 func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
+	if videoID, err := youtubedl.ExtractVideoID(videoURL); err == nil {
+		if postInfo, err := downloader.GetMediaCache(videoID); err == nil {
+			return postInfo
+		}
+	}
+
 	youtubeClient := ConfigureYoutubeClient()
 	if youtubeClient == nil {
 		return downloader.PostInfo{}
@@ -236,6 +367,7 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 				"URL", videoURL)
 			return downloader.PostInfo{}
 		}
+		invalidateYoutubeClient()
 		slog.Error("Couldn't get video",
 			"URL", videoURL,
 			"Error", err.Error())
@@ -253,11 +385,6 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	fileBytes, err := downloadStream(youtubeClient, video, format)
-	if err != nil {
-		return downloader.PostInfo{}
-	}
-
 	audioFormat, err := getVideoFormat(video, 140)
 	if err != nil {
 		slog.Error("Couldn't get audio format",
@@ -265,36 +392,12 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	audioBytes, err := downloadStream(youtubeClient, video, audioFormat)
+	mergedFile, mergedCleanup, err := downloadAndMerge(youtubeClient, video, format, audioFormat)
 	if err != nil {
-		slog.Error("Couldn't download audio stream",
+		slog.Error("Couldn't download and merge YouTube video",
 			"Error", err.Error())
 		return downloader.PostInfo{}
 	}
-
-	videoTmp, videoCleanup, err := downloader.SpoolBytesToTempFile(fileBytes)
-	if err != nil {
-		slog.Error("Couldn't spool video stream to temp file",
-			"Error", err.Error())
-		return downloader.PostInfo{}
-	}
-	audioTmp, audioCleanup, err := downloader.SpoolBytesToTempFile(audioBytes)
-	if err != nil {
-		videoCleanup()
-		slog.Error("Couldn't spool audio stream to temp file",
-			"Error", err.Error())
-		return downloader.PostInfo{}
-	}
-
-	mergedFile, mergedCleanup, err := downloader.MergeAudioVideoFiles(videoTmp.Name(), audioTmp.Name())
-	videoCleanup()
-	audioCleanup()
-	if err != nil {
-		slog.Error("Couldn't merge audio and video",
-			"Error", err.Error())
-		return downloader.PostInfo{}
-	}
-	cleanup := downloader.CombineCleanups(mergedCleanup)
 
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-YouTube_%s_%s.mp4", video.Author, video.Title))
 	return downloader.PostInfo{
@@ -306,7 +409,6 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 			SupportsStreaming: true,
 		}},
 		Caption: fmt.Sprintf("<b>%s:</b> %s", video.Author, video.Title),
-		Cleanup: cleanup,
+		Cleanup: mergedCleanup,
 	}
-
 }
