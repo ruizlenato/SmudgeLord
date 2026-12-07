@@ -266,7 +266,7 @@ func mediaConfigCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	chat := ctx.CallbackQuery.Message.GetChat()
-	mediasCaption, mediasAuto, mediasErrors, err := getMediaConfig(chat.Id)
+	cfg, err := getMediaConfig(chat.Id)
 	if err != nil {
 		slog.Error("Couldn't query media config", "ChatID", chat.Id, "Error", err.Error())
 		return nil
@@ -277,28 +277,27 @@ func mediaConfigCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		query := fmt.Sprintf("UPDATE chats SET %s = ? WHERE id = ?;", configType)
 		switch configType {
 		case "mediasCaption":
-			mediasCaption = !mediasCaption
-			_, err = database.DB.Exec(query, mediasCaption, chat.Id)
+			cfg.Caption = !cfg.Caption
+			_, err = database.DB.Exec(query, cfg.Caption, chat.Id)
 		case "mediasAuto":
-			mediasAuto = !mediasAuto
-			_, err = database.DB.Exec(query, mediasAuto, chat.Id)
+			cfg.Auto = !cfg.Auto
+			_, err = database.DB.Exec(query, cfg.Auto, chat.Id)
 		case "mediasErrors":
-			mediasErrors = !mediasErrors
-			_, err = database.DB.Exec(query, mediasErrors, chat.Id)
+			cfg.Errors = !cfg.Errors
+			_, err = database.DB.Exec(query, cfg.Errors, chat.Id)
+		case "mediasDeleteLink":
+			cfg.DeleteLink = !cfg.DeleteLink
+			_, err = database.DB.Exec(query, cfg.DeleteLink, chat.Id)
 		}
 		if err != nil {
 			return nil
 		}
-		database.SetChatMediaConfig(chat.Id, database.ChatMediaConfig{
-			Caption: mediasCaption,
-			Auto:    mediasAuto,
-			Errors:  mediasErrors,
-		})
+		database.SetChatMediaConfig(chat.Id, cfg)
 	}
 
 	i18n := localization.Get(ctx)
 	editConfigMenu(b, chat.Id, ctx.CallbackQuery.Message.GetMessageId(),
-		mediaConfigBlocks(i18n, mediasCaption, mediasAuto, mediasErrors))
+		mediaConfigBlocks(i18n, cfg))
 	return nil
 }
 

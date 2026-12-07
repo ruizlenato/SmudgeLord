@@ -3,6 +3,7 @@ package config
 import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
+	"github.com/ruizlenato/smudgelord/internal/database"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -22,7 +23,7 @@ func configBlocks(i18n func(string, ...map[string]any) string) []gotgbot.InputRi
 	}
 }
 
-func mediaConfigBlocks(i18n func(string, ...map[string]any) string, mediasCaption, mediasAuto, mediasErrors bool) []gotgbot.InputRichBlock {
+func mediaConfigBlocks(i18n func(string, ...map[string]any) string, cfg database.ChatMediaConfig) []gotgbot.InputRichBlock {
 	blocks := []gotgbot.InputRichBlock{
 		utils.RichHeading(1, utils.RichText(i18n("config-medias-title"))),
 		utils.RichFooter(utils.RichItalic(i18n("config-medias-subtitle"))),
@@ -30,9 +31,10 @@ func mediaConfigBlocks(i18n func(string, ...map[string]any) string, mediasCaptio
 		utils.RichDivider(),
 	}
 	return append(blocks, mediaOptionBlocks(i18n, []mediaOption{
-		{titleKey: "caption-button", descKey: "menu-caption-desc", column: "mediasCaption", enabled: mediasCaption},
-		{titleKey: "automatic-button", descKey: "menu-auto-desc", column: "mediasAuto", enabled: mediasAuto},
-		{titleKey: "errors-button", descKey: "menu-errors-desc", column: "mediasErrors", enabled: mediasErrors},
+		{titleKey: "caption-button", descKey: "menu-caption-desc", column: "mediasCaption", enabled: cfg.Caption},
+		{titleKey: "automatic-button", descKey: "menu-auto-desc", column: "mediasAuto", enabled: cfg.Auto},
+		{titleKey: "errors-button", descKey: "menu-errors-desc", column: "mediasErrors", enabled: cfg.Errors},
+		{titleKey: "delete-link-button", descKey: "menu-delete-link-desc", column: "mediasDeleteLink", enabled: cfg.DeleteLink},
 	})...)
 }
 

@@ -22,9 +22,10 @@ var DB *sql.DB
 var AvailableLocales []string
 
 type ChatMediaConfig struct {
-	Caption bool
-	Auto    bool
-	Errors  bool
+	Caption    bool
+	Auto       bool
+	Errors     bool
+	DeleteLink bool
 }
 
 var (
@@ -50,8 +51,8 @@ func GetChatMediaConfig(chatID int64) (ChatMediaConfig, error) {
 		return cfg, nil
 	}
 
-	err := DB.QueryRow("SELECT mediasCaption, mediasAuto, mediasErrors FROM chats WHERE id = ?;", chatID).
-		Scan(&cfg.Caption, &cfg.Auto, &cfg.Errors)
+	err := DB.QueryRow("SELECT mediasCaption, mediasAuto, mediasErrors, COALESCE(mediasDeleteLink, 0) FROM chats WHERE id = ?;", chatID).
+		Scan(&cfg.Caption, &cfg.Auto, &cfg.Errors, &cfg.DeleteLink)
 	if err != nil {
 		return cfg, err
 	}
@@ -130,7 +131,8 @@ func CreateTables() error {
 			language TEXT DEFAULT 'en_US',
 			mediasAuto BOOLEAN DEFAULT 1,
 			mediasCaption BOOLEAN DEFAULT 1,
-			mediasErrors BOOLEAN DEFAULT 1
+			mediasErrors BOOLEAN DEFAULT 1,
+			mediasDeleteLink BOOLEAN DEFAULT 0
 		);
 
 		CREATE TABLE IF NOT EXISTS afk (
@@ -183,6 +185,7 @@ func addMissingColumns() error {
 		def    string
 	}{
 		{"afk", "media", "TEXT"},
+		{"chats", "mediasDeleteLink", "BOOLEAN DEFAULT 0"},
 	}
 	for _, c := range columns {
 		var exists int

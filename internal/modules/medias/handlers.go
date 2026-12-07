@@ -858,16 +858,33 @@ func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(str
 	return downloadResult{postInfo: cached}
 }
 
+func deleteLinkMessageIfEnabled(b *gotgbot.Bot, chat gotgbot.Chat, messageID int64) {
+	if messageID <= 0 || !utils.IsGroupLikeChat(chat.Type) || !getMediasDeleteLink(chat.Id) {
+		return
+	}
+	if _, err := b.DeleteMessageWithContext(context.Background(), chat.Id, messageID, nil); err != nil {
+		slog.Debug("Couldn't delete link message", "ChatID", chat.Id, "MessageID", messageID, "Error", err.Error())
+	}
+}
+
 func sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string) []gotgbot.Message {
+	var allSent []gotgbot.Message
 	if postInfo.Article != nil && getMediasCaption(ctx.EffectiveMessage.Chat.Id) {
 		sent, err := sendAsArticle(b, ctx, postInfo, url, i18n)
-		if err != nil {
+		if err == nil {
+			allSent = sent
+		} else {
 			slog.Warn("Couldn't send media as article, falling back to traditional send", "postUrl", url, "error", err)
-			return sendMediaBatches(b, ctx, postInfo, url, i18n)
+			allSent = sendMediaBatches(b, ctx, postInfo, url, i18n)
 		}
-		return sent
+	} else {
+		allSent = sendMediaBatches(b, ctx, postInfo, url, i18n)
 	}
-	return sendMediaBatches(b, ctx, postInfo, url, i18n)
+
+	if len(allSent) > 0 && ctx.EffectiveMessage != nil {
+		deleteLinkMessageIfEnabled(b, ctx.EffectiveMessage.Chat, ctx.EffectiveMessage.MessageId)
+	}
+	return allSent
 }
 
 func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string) []gotgbot.Message {
@@ -1292,6 +1309,9 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	cacheFound, cacheErr := trySendCachedYoutubeMedia(ctx, b, data, format, replyToMessageID)
 	if cacheFound && cacheErr == nil {
 		_, _ = b.DeleteMessageWithContext(context.Background(), chat.Id, messageID, nil)
+		if replyToMessageID != messageID {
+			deleteLinkMessageIfEnabled(b, chat, replyToMessageID)
+		}
 		return nil
 	}
 	mediaFile, cleanup, video, err := youtube.Downloader(data)
@@ -1346,6 +1366,9 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	_, _ = b.DeleteMessageWithContext(context.Background(), chat.Id, messageID, nil)
+	if replyToMessageID != messageID {
+		deleteLinkMessageIfEnabled(b, chat, replyToMessageID)
+	}
 	if cacheErr := downloader.SetYoutubeCache(sent, data[1]); cacheErr != nil {
 		slog.Error("Couldn't set youtube cache", "error", cacheErr)
 	}
