@@ -289,6 +289,11 @@ func mediaConfigCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		if err != nil {
 			return nil
 		}
+		database.SetChatMediaConfig(chat.Id, database.ChatMediaConfig{
+			Caption: mediasCaption,
+			Auto:    mediasAuto,
+			Errors:  mediasErrors,
+		})
 	}
 
 	i18n := localization.Get(ctx)

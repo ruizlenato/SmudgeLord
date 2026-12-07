@@ -973,20 +973,20 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 
 			bigSectionShown := false
 			if canOfferButtons && postInfo.FileTooLargeSize > 0 && postInfo.FileTooLargeSize <= downloader.MaxBigVideoSize {
+				status := referral.GetBigVideoStatus(requestedUserID)
 				switch {
-				case referral.CanDownloadBigVideo(requestedUserID):
-					daily, weekly := referral.BigVideoQuotaRemaining(requestedUserID)
+				case status.CanDownload():
 					html += "\n<hr/>\n" + utils.RichHTML(i18n("video-too-large-full-quality", map[string]any{
 						"size":         utils.FormatBytes(postInfo.FileTooLargeSize),
-						"daily":        daily,
+						"daily":        status.DailyRemaining,
 						"daily-quota":  referral.BigVideoDailyQuota,
-						"weekly":       weekly,
+						"weekly":       status.WeeklyRemaining,
 						"weekly-quota": referral.BigVideoWeeklyQuota,
 					}))
 					callbackData := fmt.Sprintf("_bvid|%s|%d|%d", postInfo.ID, ctx.EffectiveMessage.MessageId, requestedUserID)
 					html += "\n" + utils.RichMessageButtonRow(utils.RichMessageButton(i18n("full-quality-download-button",
 						map[string]any{"size": utils.FormatBytes(postInfo.FileTooLargeSize)}), "primary", "callback_data", "data", callbackData))
-				case referral.IsUnlocked(requestedUserID):
+				case status.Unlocked():
 					html += "\n<hr/>\n" + utils.RichHTML(i18n("video-too-large-full-quota", map[string]any{
 						"daily-quota":  referral.BigVideoDailyQuota,
 						"weekly-quota": referral.BigVideoWeeklyQuota,
@@ -995,7 +995,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 					html += "\n<hr/>\n" + utils.RichHTML(i18n("video-too-large-full-locked",
 						map[string]any{"required": referral.RequiredReferrals}))
 					html += "\n" + utils.RichMessageButtonRow(utils.RichMessageButton(i18n("referral-unlock-button", map[string]any{
-						"count":    referral.CountReferrals(requestedUserID),
+						"count":    status.Referrals,
 						"required": referral.RequiredReferrals,
 					}), "primary", "callback_data", "data", "_refpnl"))
 				}
@@ -1382,25 +1382,6 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		})
 		return nil
 	}
-	if big && !referral.IsUnlocked(int64(requestedUser)) {
-		_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
-			Text: utils.StripTags(i18n("video-too-large-full-locked", map[string]any{"required": referral.RequiredReferrals})), ShowAlert: true,
-		})
-		return nil
-	}
-	quotaAlert := func() {
-		_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
-			Text: utils.StripTags(i18n("video-too-large-full-quota", map[string]any{
-				"daily-quota":  referral.BigVideoDailyQuota,
-				"weekly-quota": referral.BigVideoWeeklyQuota,
-			})), ShowAlert: true,
-		})
-	}
-	if big && !referral.CanDownloadBigVideo(int64(requestedUser)) {
-		quotaAlert()
-		return nil
-	}
-
 	var reservationID int64
 	if big {
 		id, ok, err := referral.ReserveBigVideoDownload(int64(requestedUser))
@@ -1412,7 +1393,18 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 			return nil
 		}
 		if !ok {
-			quotaAlert()
+			if !referral.IsUnlocked(int64(requestedUser)) {
+				_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
+					Text: utils.StripTags(i18n("video-too-large-full-locked", map[string]any{"required": referral.RequiredReferrals})), ShowAlert: true,
+				})
+			} else {
+				_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
+					Text: utils.StripTags(i18n("video-too-large-full-quota", map[string]any{
+						"daily-quota":  referral.BigVideoDailyQuota,
+						"weekly-quota": referral.BigVideoWeeklyQuota,
+					})), ShowAlert: true,
+				})
+			}
 			return nil
 		}
 		reservationID = id

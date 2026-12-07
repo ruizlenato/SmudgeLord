@@ -21,16 +21,50 @@ var DB *sql.DB
 
 var AvailableLocales []string
 
+type ChatMediaConfig struct {
+	Caption bool
+	Auto    bool
+	Errors  bool
+}
+
 var (
-	knownEntitiesMu sync.RWMutex
-	knownChats      = make(map[int64]struct{})
-	knownUsers      = make(map[int64]string)
+	knownEntitiesMu  sync.RWMutex
+	knownChats       = make(map[int64]struct{})
+	knownUsers       = make(map[int64]string)
+	mediaConfigCache = make(map[int64]ChatMediaConfig)
 )
 
 func resetKnownEntitiesCache() {
 	knownEntitiesMu.Lock()
 	clear(knownChats)
 	clear(knownUsers)
+	clear(mediaConfigCache)
+	knownEntitiesMu.Unlock()
+}
+
+func GetChatMediaConfig(chatID int64) (ChatMediaConfig, error) {
+	knownEntitiesMu.RLock()
+	cfg, cached := mediaConfigCache[chatID]
+	knownEntitiesMu.RUnlock()
+	if cached {
+		return cfg, nil
+	}
+
+	err := DB.QueryRow("SELECT mediasCaption, mediasAuto, mediasErrors FROM chats WHERE id = ?;", chatID).
+		Scan(&cfg.Caption, &cfg.Auto, &cfg.Errors)
+	if err != nil {
+		return cfg, err
+	}
+
+	knownEntitiesMu.Lock()
+	mediaConfigCache[chatID] = cfg
+	knownEntitiesMu.Unlock()
+	return cfg, nil
+}
+
+func SetChatMediaConfig(chatID int64, cfg ChatMediaConfig) {
+	knownEntitiesMu.Lock()
+	mediaConfigCache[chatID] = cfg
 	knownEntitiesMu.Unlock()
 }
 

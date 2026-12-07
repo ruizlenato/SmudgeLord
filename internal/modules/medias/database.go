@@ -5,25 +5,25 @@ import (
 )
 
 func getMediasAuto(chatID int64) bool {
-	var mediasAuto bool
-	if err := database.DB.QueryRow("SELECT mediasAuto FROM chats WHERE id = ?;", chatID).Scan(&mediasAuto); err != nil || !mediasAuto {
+	cfg, err := database.GetChatMediaConfig(chatID)
+	if err != nil {
 		return false
 	}
-	return true
+	return cfg.Auto
 }
 
 func getMediasCaption(chatID int64) bool {
-	var mediasCaption bool
-	if err := database.DB.QueryRow("SELECT mediasCaption FROM chats WHERE id = ?;", chatID).Scan(&mediasCaption); err != nil {
+	cfg, err := database.GetChatMediaConfig(chatID)
+	if err != nil {
 		return true
 	}
-	return mediasCaption
+	return cfg.Caption
 }
 
 func getMediasErrors(chatID int64) bool {
-	var mediasErrors bool
-	if err := database.DB.QueryRow("SELECT mediasErrors FROM chats WHERE id = ?;", chatID).Scan(&mediasErrors); err != nil || !mediasErrors {
+	cfg, err := database.GetChatMediaConfig(chatID)
+	if err != nil {
 		return false
 	}
-	return true
+	return cfg.Errors
 }

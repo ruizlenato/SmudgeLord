@@ -43,30 +43,47 @@ func registerReferral(referrerID, referredID int64) error {
 	return nil
 }
 
-func bigVideoDownloadsSince(userID int64, window string) int {
-	var count int
-	err := database.DB.QueryRow(
-		"SELECT COUNT(*) FROM big_video_downloads WHERE user_id = ? AND created_at >= datetime('now', ?)",
-		userID, window,
-	).Scan(&count)
+type BigVideoStatus struct {
+	Referrals       int
+	DailyRemaining  int
+	WeeklyRemaining int
+}
+
+func (s BigVideoStatus) Unlocked() bool {
+	return s.Referrals >= RequiredReferrals
+}
+
+func (s BigVideoStatus) CanDownload() bool {
+	return s.Unlocked() && s.DailyRemaining > 0 && s.WeeklyRemaining > 0
+}
+
+func GetBigVideoStatus(userID int64) BigVideoStatus {
+	var referrals, dailyUsed, weeklyUsed int
+	err := database.DB.QueryRow(`
+		SELECT
+			(SELECT COUNT(*) FROM referrals WHERE referrer_id = ?),
+			(SELECT COUNT(*) FROM big_video_downloads WHERE user_id = ? AND created_at >= datetime('now', '-1 day')),
+			(SELECT COUNT(*) FROM big_video_downloads WHERE user_id = ? AND created_at >= datetime('now', '-7 days'))`,
+		userID, userID, userID,
+	).Scan(&referrals, &dailyUsed, &weeklyUsed)
 	if err != nil {
-		slog.Error("Couldn't count big video downloads", "UserID", userID, "Error", err.Error())
-		return 0
+		slog.Error("Couldn't get big video status", "UserID", userID, "Error", err.Error())
+		return BigVideoStatus{}
 	}
-	return count
+	return BigVideoStatus{
+		Referrals:       referrals,
+		DailyRemaining:  BigVideoDailyQuota - dailyUsed,
+		WeeklyRemaining: BigVideoWeeklyQuota - weeklyUsed,
+	}
 }
 
 func BigVideoQuotaRemaining(userID int64) (daily, weekly int) {
-	return BigVideoDailyQuota - bigVideoDownloadsSince(userID, "-1 day"),
-		BigVideoWeeklyQuota - bigVideoDownloadsSince(userID, "-7 days")
+	status := GetBigVideoStatus(userID)
+	return status.DailyRemaining, status.WeeklyRemaining
 }
 
 func CanDownloadBigVideo(userID int64) bool {
-	if !IsUnlocked(userID) {
-		return false
-	}
-	daily, weekly := BigVideoQuotaRemaining(userID)
-	return daily > 0 && weekly > 0
+	return GetBigVideoStatus(userID).CanDownload()
 }
 
 func ReserveBigVideoDownload(userID int64) (reservationID int64, ok bool, err error) {
