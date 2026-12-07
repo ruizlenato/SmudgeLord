@@ -40,12 +40,15 @@ var (
 	//go:embed fonts/NimbusSans-Bold.ttf
 	nimbusSansBoldTTF []byte
 
-	artistFace font.Face
-	titleFace  font.Face
-	playsFace  font.Face
+	artistFace         font.Face
+	titleFace          font.Face
+	playsFace          font.Face
+	tileBottomGradient *image.RGBA
 )
 
 func init() {
+	tileBottomGradient = buildBottomGradient(collageTileSize, collageTileSize-collageTileSize/2, 0, 185)
+
 	boldParsed := parseFontWithFallback(nimbusSansBoldTTF, gobold.TTF)
 	if boldParsed == nil {
 		return
@@ -279,18 +282,30 @@ func drawTextShadow(dst *image.RGBA, text string, x, y int, face font.Face) {
 	main.DrawString(text)
 }
 
+func buildBottomGradient(width, height int, fromA, toA uint8) *image.RGBA {
+	grad := image.NewRGBA(image.Rect(0, 0, width, height))
+	for row := 0; row < height; row++ {
+		t := float64(row) / float64(height)
+		a := uint8(float64(fromA) + (float64(toA-fromA) * t))
+		rowStart := row * grad.Stride
+		for x := 0; x < width; x++ {
+			grad.Pix[rowStart+x*4+3] = a
+		}
+	}
+	return grad
+}
+
 func applyBottomGradient(dst *image.RGBA, startY int, from, to color.RGBA) {
 	b := dst.Bounds()
 	h := b.Dy() - startY
 	if h <= 0 {
 		return
 	}
-	for y := startY; y < b.Dy(); y++ {
-		t := float64(y-startY) / float64(h)
-		a := uint8(float64(from.A) + (float64(to.A-from.A) * t))
-		line := image.Rect(0, y, b.Dx(), y+1)
-		draw.Draw(dst, line, &image.Uniform{C: color.RGBA{0, 0, 0, a}}, image.Point{}, draw.Over)
+	grad := tileBottomGradient
+	if grad == nil || grad.Bounds().Dx() != b.Dx() || grad.Bounds().Dy() != h || from.A != 0 || to.A != 185 {
+		grad = buildBottomGradient(b.Dx(), h, from.A, to.A)
 	}
+	draw.Draw(dst, image.Rect(b.Min.X, b.Min.Y+startY, b.Max.X, b.Max.Y), grad, image.Point{}, draw.Over)
 }
 
 func trimLabel(value string, maxLen int) string {
