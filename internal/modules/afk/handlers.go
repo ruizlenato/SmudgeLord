@@ -41,8 +41,12 @@ func checkAFKMessage(b *gotgbot.Bot, ctx *ext.Context) error {
 		mentionedUserID = 0
 	}
 
-	senderAway := userIsAway(ctx.EffectiveUser.Id)
-	targetAway := mentionedUserID != 0 && userIsAway(mentionedUserID)
+	senderInfo, senderAway := getUserAway(ctx.EffectiveUser.Id)
+	var info awayInfo
+	var targetAway bool
+	if mentionedUserID != 0 {
+		info, targetAway = getUserAway(mentionedUserID)
+	}
 	if !senderAway && !targetAway {
 		return nil
 	}
@@ -50,11 +54,6 @@ func checkAFKMessage(b *gotgbot.Bot, ctx *ext.Context) error {
 	i18n := localization.Get(ctx)
 
 	if senderAway {
-		senderInfo, err := getUserAway(ctx.EffectiveUser.Id)
-		if err != nil {
-			slog.Error("Couldn't get user away status", "UserID", ctx.EffectiveUser.Id, "Error", err.Error())
-			return nil
-		}
 		if err := unsetUserAway(ctx.EffectiveUser.Id); err != nil {
 			slog.Error("Couldn't unset user away status", "UserID", ctx.EffectiveUser.Id, "Error", err.Error())
 			return nil
@@ -75,11 +74,6 @@ func checkAFKMessage(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	info, err := getUserAway(mentionedUserID)
-	if err != nil {
-		slog.Error("Couldn't get user away status", "UserID", mentionedUserID, "Error", err.Error())
-		return nil
-	}
 	humanizedDuration := localization.HumanizeTimeSince(info.duration, ctx)
 
 	member, err := b.GetChatMember(messageData.Chat.Id, mentionedUserID, nil)
@@ -148,15 +142,7 @@ func getUserIDFromMessage(messageData *gotgbot.Message) int64 {
 	}
 
 	for _, candidate := range extractMentionCandidates(messageData.GetText()) {
-		userID, err := getIDFromUsername(candidate)
-		if err == nil && userID != 0 {
-			return userID
-		}
-	}
-
-	for _, candidate := range extractMentionCandidates(messageData.Caption) {
-		userID, err := getIDFromUsername(candidate)
-		if err == nil && userID != 0 {
+		if userID := getIDFromUsername(candidate); userID != 0 {
 			return userID
 		}
 	}
