@@ -11,13 +11,13 @@ import (
 	"strconv"
 
 	"github.com/anthonynsimon/bild/transform"
-	"golang.org/x/image/webp"
+	_ "golang.org/x/image/webp"
 )
 
 const MaxStaticStickerBytes = 512 * 1024
 
 func ResizeSticker(input []byte) ([]byte, string, error) {
-	img, err := decodeImage(bytes.NewReader(input))
+	img, _, err := image.Decode(bytes.NewReader(input))
 	if err != nil {
 		return nil, "", err
 	}
@@ -97,16 +97,14 @@ func processThumbnailImage(img image.Image) ([]byte, error) {
 		img = transform.Resize(img, newWidth, newHeight, transform.Linear)
 	}
 
-	quality := 100
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
-		return nil, err
-	}
-
-	for int64(buf.Len()) > 200*1024 && quality > 10 {
-		quality -= 10
+	qualities := []int{85, 70, 50, 30, 15}
+	for _, quality := range qualities {
 		buf.Reset()
 		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 			return nil, err
+		}
+		if int64(buf.Len()) <= 200*1024 {
+			break
 		}
 	}
 
@@ -114,7 +112,7 @@ func processThumbnailImage(img image.Image) ([]byte, error) {
 }
 
 func ResizeThumbnail(input []byte) ([]byte, error) {
-	img, err := decodeImage(bytes.NewReader(input))
+	img, _, err := image.Decode(bytes.NewReader(input))
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +120,7 @@ func ResizeThumbnail(input []byte) ([]byte, error) {
 }
 
 func ReencodeImage(input []byte) ([]byte, error) {
-	img, err := decodeImage(bytes.NewReader(input))
+	img, _, err := image.Decode(bytes.NewReader(input))
 	if err != nil {
 		return nil, err
 	}
@@ -140,21 +138,4 @@ func ReencodeImage(input []byte) ([]byte, error) {
 	}
 
 	return buf.Bytes(), nil
-}
-
-func decodeImage(r *bytes.Reader) (image.Image, error) {
-	header := make([]byte, 12)
-	n, err := r.Read(header)
-	if err != nil || n < 12 {
-		return nil, err
-	}
-
-	r.Seek(0, 0)
-
-	if len(header) >= 12 && string(header[0:4]) == "RIFF" && string(header[8:12]) == "WEBP" {
-		return webp.Decode(r)
-	}
-
-	img, _, err := image.Decode(r)
-	return img, err
 }
