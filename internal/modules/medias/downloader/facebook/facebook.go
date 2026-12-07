@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -131,20 +132,9 @@ func handleMarketplaceItem(itemID string) downloader.PostInfo {
 		return downloader.NewUnavailablePostInfo(cacheID)
 	}
 
-	var medias []gotgbot.InputMedia
-	for i, photoURL := range photoURLs {
-		photoBytes, err := downloadFile(photoURL)
-		if err != nil {
-			slog.Debug("Facebook: failed to download marketplace photo", "ID", itemID, "Index", i, "Error", err)
-			continue
-		}
-		filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Facebook_%s_%d", cacheID, i))
-		medias = append(medias, &gotgbot.InputMediaPhoto{
-			Media: downloader.InputFileFromBytes(filename, photoBytes),
-		})
-	}
-
+	medias, cleanup := downloadPhotoCarousel(photoURLs, cacheID, "marketplace photo")
 	if len(medias) == 0 {
+		cleanup()
 		return downloader.NewUnavailablePostInfo(cacheID)
 	}
 
@@ -154,6 +144,7 @@ func handleMarketplaceItem(itemID string) downloader.PostInfo {
 		ID:      cacheID,
 		Caption: buildMarketplaceCaption(title, price, seller, description),
 		Medias:  medias,
+		Cleanup: cleanup,
 	}
 }
 
@@ -337,20 +328,9 @@ func handleShareP(shareCode string) downloader.PostInfo {
 		return downloader.NewNoMediaPostInfo(shareCode)
 	}
 
-	var medias []gotgbot.InputMedia
-	for i, photoURL := range photoURLs {
-		photoBytes, err := downloadFile(photoURL)
-		if err != nil {
-			slog.Debug("Facebook: failed to download photo", "Code", shareCode, "Index", i, "Error", err)
-			continue
-		}
-		filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Facebook_%s_%d", shareCode, i))
-		medias = append(medias, &gotgbot.InputMediaPhoto{
-			Media: downloader.InputFileFromBytes(filename, photoBytes),
-		})
-	}
-
+	medias, cleanup := downloadPhotoCarousel(photoURLs, shareCode, "photo")
 	if len(medias) == 0 {
+		cleanup()
 		return downloader.NewUnavailablePostInfo(shareCode)
 	}
 
@@ -364,6 +344,7 @@ func handleShareP(shareCode string) downloader.PostInfo {
 		ID:      shareCode,
 		Caption: buildCaption(authorName, description),
 		Medias:  medias,
+		Cleanup: cleanup,
 	}
 }
 
@@ -387,7 +368,7 @@ func tryVideoFromHTML(htmlContent, id string) (downloader.PostInfo, bool) {
 	thumbnailURL := extractMetaContent(htmlContent, ogImageRegex)
 	description := extractFullDescription(extractMetaContent(htmlContent, ogTitleRegex), extractMetaContent(htmlContent, ogDescRegex))
 
-	videoBytes, err := downloadFile(videoURL)
+	videoFile, videoCleanup, err := downloadToTempFile(videoURL)
 	if err != nil {
 		slog.Error("Facebook: failed to download video", "ID", id, "Error", err)
 		return downloader.NewUnavailablePostInfo(id), true
@@ -403,7 +384,7 @@ func tryVideoFromHTML(htmlContent, id string) (downloader.PostInfo, bool) {
 
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Facebook_%s", id))
 	media := &gotgbot.InputMediaVideo{
-		Media:             downloader.InputFileFromBytes(filename, videoBytes),
+		Media:             downloader.InputFileFromReader(filename, videoFile),
 		SupportsStreaming: true,
 	}
 	if len(thumbnail) > 0 {
@@ -414,6 +395,7 @@ func tryVideoFromHTML(htmlContent, id string) (downloader.PostInfo, bool) {
 		ID:      id,
 		Caption: buildCaption(authorName, description),
 		Medias:  []gotgbot.InputMedia{media},
+		Cleanup: videoCleanup,
 	}, true
 }
 
@@ -613,6 +595,61 @@ func buildCaption(title, description string) string {
 		return html.EscapeString(title)
 	}
 	return fmt.Sprintf("<b>%s</b>:\n%s", html.EscapeString(title), html.EscapeString(description))
+}
+
+func downloadToTempFile(mediaURL string) (*os.File, func(), error) {
+	headers := downloader.CloneHeaders(downloader.GenericHeaders)
+	headers["User-Agent"] = userAgent
+
+	response, err := downloader.DefaultRetryCaller().Request(mediaURL, utils.RequestParams{
+		Method:  "GET",
+		Headers: headers,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		return nil, nil, fmt.Errorf("HTTP %d", response.StatusCode)
+	}
+	if err := downloader.CheckDiskSpace(response.ContentLength); err != nil {
+		response.Body.Close()
+		return nil, nil, err
+	}
+	return downloader.SpoolToTempFile(response.Body)
+}
+
+func downloadPhotoCarousel(photoURLs []string, id, logContext string) ([]gotgbot.InputMedia, func()) {
+	results := downloader.DownloadAllMedia(photoURLs, func(index int, photoURL string) (gotgbot.InputMedia, func(), error) {
+		file, cleanup, err := downloadToTempFile(photoURL)
+		if err != nil {
+			return nil, nil, err
+		}
+		filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Facebook_%s_%d", id, index))
+		return &gotgbot.InputMediaPhoto{
+			Media: downloader.InputFileFromReader(filename, file),
+		}, cleanup, nil
+	})
+
+	medias := make([]gotgbot.InputMedia, 0, len(results))
+	cleanups := make([]func(), 0, len(results))
+	for _, result := range results {
+		if result.Err != nil {
+			slog.Debug("Facebook: failed to download "+logContext, "ID", id, "Index", result.Index, "Error", result.Err)
+			if result.Cleanup != nil {
+				result.Cleanup()
+			}
+			continue
+		}
+		if result.Cleanup != nil {
+			cleanups = append(cleanups, result.Cleanup)
+		}
+		if result.Media != nil {
+			medias = append(medias, result.Media)
+		}
+	}
+
+	return medias, downloader.CombineCleanups(cleanups...)
 }
 
 func downloadFile(url string) ([]byte, error) {
