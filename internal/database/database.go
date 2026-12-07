@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -20,18 +21,41 @@ var DB *sql.DB
 
 var AvailableLocales []string
 
+var (
+	knownEntitiesMu sync.RWMutex
+	knownChats      = make(map[int64]struct{})
+	knownUsers      = make(map[int64]string)
+)
+
+func resetKnownEntitiesCache() {
+	knownEntitiesMu.Lock()
+	clear(knownChats)
+	clear(knownUsers)
+	knownEntitiesMu.Unlock()
+}
+
+func sqliteDSN(databaseFile string) string {
+	sep := "?"
+	if strings.Contains(databaseFile, "?") {
+		sep = "&"
+	}
+	return databaseFile + sep + "_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL"
+}
+
 func Open(databaseFile string) error {
-	db, err := sql.Open("sqlite3", databaseFile+"?_journal_mode=WAL")
+	db, err := sql.Open("sqlite3", sqliteDSN(databaseFile))
 	if err != nil {
 		return err
 	}
 
-	_, err = db.Exec("PRAGMA journal_mode=WAL;")
-	if err != nil {
+	db.SetMaxOpenConns(1)
+
+	if _, err = db.Exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;"); err != nil {
 		db.Close()
 		return err
 	}
 
+	resetKnownEntitiesCache()
 	DB = db
 	return nil
 }
@@ -83,6 +107,7 @@ func CreateTables() error {
 			time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 			media TEXT
 		);
+		CREATE INDEX IF NOT EXISTS idx_afk_username ON afk (lower(username));
 
 		CREATE TABLE IF NOT EXISTS commandsDisabled (
 			chat_id INTEGER,
@@ -215,19 +240,46 @@ func ChatExists(chatID int64, chatType *string, senderUsername string) bool {
 
 	switch *chatType {
 	case gotgbot.ChatTypePrivate:
+		currentUsername := FormatUsername(senderUsername)
+
+		knownEntitiesMu.RLock()
+		cachedUsername, cached := knownUsers[chatID]
+		knownEntitiesMu.RUnlock()
+		if cached && cachedUsername == currentUsername {
+			return true
+		}
+
 		row := DB.QueryRow("SELECT username FROM users WHERE id = ?", chatID)
 		var savedUsername sql.NullString
 		err := row.Scan(&savedUsername)
 		if err != nil {
 			return false
 		}
-		currentUsername := FormatUsername(senderUsername)
-		return savedUsername.String == currentUsername
+		if savedUsername.String == currentUsername {
+			knownEntitiesMu.Lock()
+			knownUsers[chatID] = currentUsername
+			knownEntitiesMu.Unlock()
+			return true
+		}
+		return false
 	case gotgbot.ChatTypeGroup, gotgbot.ChatTypeSupergroup:
+		knownEntitiesMu.RLock()
+		_, cached := knownChats[chatID]
+		knownEntitiesMu.RUnlock()
+		if cached {
+			return true
+		}
+
 		row := DB.QueryRow("SELECT id FROM chats WHERE id = ?", chatID)
 		var id int64
 		err := row.Scan(&id)
-		return err == nil
+		if err != nil {
+			return false
+		}
+		knownEntitiesMu.Lock()
+		knownChats[chatID] = struct{}{}
+		knownEntitiesMu.Unlock()
+		return true
 	default:
 		return true
 	}
@@ -253,10 +305,20 @@ func SaveChat(chatID int64, chatType *string, sender *gotgbot.User) error {
 		language := getValidLanguage(sender.LanguageCode)
 
 		_, err := DB.Exec(query, chatID, language, username)
+		if err == nil {
+			knownEntitiesMu.Lock()
+			knownUsers[chatID] = username
+			knownEntitiesMu.Unlock()
+		}
 		return err
 	case gotgbot.ChatTypeGroup, gotgbot.ChatTypeSupergroup:
 		query := "INSERT OR IGNORE INTO chats (id) VALUES (?);"
 		_, err := DB.Exec(query, chatID)
+		if err == nil {
+			knownEntitiesMu.Lock()
+			knownChats[chatID] = struct{}{}
+			knownEntitiesMu.Unlock()
+		}
 		return err
 	default:
 		return nil
