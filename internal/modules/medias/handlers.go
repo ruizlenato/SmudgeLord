@@ -42,7 +42,7 @@ import (
 )
 
 const (
-	regexMedia            = `https?://(?:[a-z]{2}\.)?(?:m|vm|vt|www|mobile)?(?:\.)?(?:(?:instagram|twitter|x|tiktok|reddit|bsky|threads|xiaohongshu|xhslink|substack|pinterest|facebook)\.(?:com|net|app)|youtube\.com/shorts|fb\.watch)/(?:\S*)`
+	regexMedia            = `https?://(?:[a-z]{2}\.)?(?:m|vm|vt|www|mobile)?(?:\.)?(?:(?:instagram|twitter|x|tiktok|reddit|bsky|threads|xiaohongshu|xhslink|rednote|substack|pinterest|facebook)\.(?:com|net|app)|youtube\.com/shorts|fb\.watch)/(?:\S*)`
 	maxSizeCaption        = 1024
 	chatActionUploadDoc   = "upload_document"
 	chatActionUploadVoice = "upload_voice"
@@ -327,7 +327,7 @@ var mediaHandlers = []MediaHandler{
 	{Name: "Threads", Pattern: regexp.MustCompile(`threads.com/`), Handler: threads.Handle},
 	{Name: "TikTok", Pattern: regexp.MustCompile(`tiktok.com/`), Handler: tiktok.Handle},
 	{Name: "Twitter/X", Pattern: regexp.MustCompile(`(twitter|x).com/`), Handler: twitter.Handle},
-	{Name: "XiaoHongShu", Pattern: regexp.MustCompile(`(xiaohongshu|xhslink).com/`), Handler: xiaohongshu.Handle},
+	{Name: "XiaoHongShu", Pattern: regexp.MustCompile(`(xiaohongshu|xhslink|rednote)\.com/`), Handler: xiaohongshu.Handle},
 	{Name: "YouTube", Pattern: regexp.MustCompile(`youtube.com/`), Handler: youtube.Handle},
 }
 

@@ -17,6 +17,21 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
+var (
+	postIDRegex    = regexp.MustCompile(`/(?:explore|item)/(\w+)`)
+	scriptRegex    = regexp.MustCompile(`(?s)<script[^>]*>\s*window\.__INITIAL_STATE__\s*=\s*(.+?)</script>`)
+	undefinedRegex = regexp.MustCompile(`([:,\[])\s*undefined\b`)
+)
+
+func mobileHeaders() map[string]string {
+	headers := downloader.CloneHeaders(downloader.GenericHeaders)
+	headers["User-Agent"] = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+	delete(headers, "Sec-Ch-UA")
+	delete(headers, "Sec-Ch-UA-Mobile")
+	delete(headers, "Sec-Ch-UA-Platform")
+	return headers
+}
+
 func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	handler := &Handler{}
 	postURL := handler.setPostID(text)
@@ -28,19 +43,14 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return postInfo
 	}
 
-	xiaohongshuData := handler.getXiaohongshuData(postURL)
-	if xiaohongshuData == nil {
+	noteData, ok := handler.getNoteData(postURL)
+	if !ok {
 		return downloader.PostInfo{}
 	}
 
-	noteData, noteDataExists := xiaohongshuData.Note.NoteDetailMap[handler.postID]
-	if !noteDataExists {
-		return downloader.PostInfo{}
-	}
+	handler.username = noteData.User.displayName()
 
-	handler.username = noteData.Note.User.Nickname
-
-	switch noteData.Note.Type {
+	switch noteData.Type {
 	case "video":
 		medias, cleanup := handler.handleVideo(noteData)
 		return downloader.PostInfo{
@@ -68,7 +78,6 @@ func (h *Handler) setPostID(text string) string {
 		return ""
 	}
 
-	postIDRegex := regexp.MustCompile(`/(?:explore|item)/(\w+)`)
 	if matches := postIDRegex.FindStringSubmatch(postURL); len(matches) > 1 {
 		h.postID = matches[1]
 		return postURL
@@ -77,23 +86,23 @@ func (h *Handler) setPostID(text string) string {
 }
 
 func (h *Handler) getPostURL(text string) string {
-	if strings.Contains(text, "explore/") {
-		return text
-	}
-
 	if strings.Contains(text, "xhslink") {
 		retryCaller := downloader.DefaultRetryCaller()
 
 		response, err := retryCaller.Request(text, utils.RequestParams{
-			Headers:   downloader.GenericHeaders,
+			Headers:   mobileHeaders(),
 			Method:    "GET",
-			Redirects: 2,
+			Redirects: 10,
 		})
-
 		if err != nil {
 			return ""
 		}
 		defer response.Body.Close()
+
+		body, err := io.ReadAll(response.Body)
+		if err == nil && len(body) > 0 {
+			h.prefetchedBody = body
+		}
 
 		text = response.Request.URL.String()
 		parsedURL, err := url.Parse(text)
@@ -104,24 +113,43 @@ func (h *Handler) getPostURL(text string) string {
 		}
 		if parsedURL.Query().Has("redirectPath") {
 			text = parsedURL.Query().Get("redirectPath")
+			h.prefetchedBody = nil
 		}
 	}
 
-	return strings.Replace(text, "/discovery/item/", "/explore/", 1)
+	return text
 }
 
-var (
-	scriptRegex = regexp.MustCompile(`(?m)<script>window.__INITIAL_STATE__=(.+?)</script>`)
-)
+func (h *Handler) getNoteData(postURL string) (NoteBody, bool) {
+	if len(h.prefetchedBody) > 0 {
+		if noteData, ok := h.extractNoteFromHTML(h.prefetchedBody); ok {
+			return noteData, true
+		}
+	}
 
-func (h *Handler) getXiaohongshuData(url string) XiaohongshuData {
-	var xiaohongshuData XiaohongshuData
+	mobileURL := strings.Replace(postURL, "/explore/", "/discovery/item/", 1)
+	if body := h.fetchPage(mobileURL, mobileHeaders()); len(body) > 0 {
+		if noteData, ok := h.extractNoteFromHTML(body); ok {
+			return noteData, true
+		}
+	}
 
-	response, err := utils.Request(url, utils.RequestParams{
-		Method:  "GET",
-		Headers: downloader.GenericHeaders,
+	exploreURL := strings.Replace(postURL, "/discovery/item/", "/explore/", 1)
+	if body := h.fetchPage(exploreURL, downloader.GenericHeaders); len(body) > 0 {
+		if noteData, ok := h.extractNoteFromHTML(body); ok {
+			return noteData, true
+		}
+	}
+
+	return NoteBody{}, false
+}
+
+func (h *Handler) fetchPage(pageURL string, headers map[string]string) []byte {
+	response, err := utils.Request(pageURL, utils.RequestParams{
+		Method:    "GET",
+		Headers:   headers,
+		Redirects: 10,
 	})
-
 	if err != nil {
 		return nil
 	}
@@ -134,42 +162,56 @@ func (h *Handler) getXiaohongshuData(url string) XiaohongshuData {
 			"Error", err.Error())
 		return nil
 	}
-
-	if matches := scriptRegex.FindSubmatch(body); len(matches) > 1 {
-		xiaohongshuJSON := strings.ReplaceAll(string(matches[1]), "undefined", "null")
-		err := json.Unmarshal([]byte(xiaohongshuJSON), &xiaohongshuData)
-		if err != nil {
-			slog.Error("Error unmarshalling JSON to struct",
-				"Error", err)
-			return nil
-		}
-
-	}
-
-	return xiaohongshuData
+	return body
 }
 
-func getCaption(noteData Note) string {
-	caption := fmt.Sprintf("<b>%s</b>:", html.EscapeString(noteData.Note.User.Nickname))
-	if noteData.Note.Title != "" {
-		caption += fmt.Sprintf("\n<b>%s</b>", html.EscapeString(noteData.Note.Title))
+func (h *Handler) extractNoteFromHTML(body []byte) (NoteBody, bool) {
+	matches := scriptRegex.FindSubmatch(body)
+	if len(matches) < 2 {
+		return NoteBody{}, false
 	}
-	if noteData.Note.Desc != "" {
-		caption += fmt.Sprintf("\n%s", html.EscapeString(noteData.Note.Desc))
+
+	rawJSON := undefinedRegex.ReplaceAll(matches[1], []byte("${1}null"))
+	var data XiaohongshuData
+	if err := json.Unmarshal(rawJSON, &data); err != nil {
+		slog.Error("Error unmarshalling JSON to struct",
+			"Error", err)
+		return NoteBody{}, false
+	}
+
+	if note, exists := data.Note.NoteDetailMap[h.postID]; exists && note.Note.Type != "" {
+		return note.Note, true
+	}
+
+	mobileNote := data.NoteData.Data.NoteData
+	if mobileNote.Type != "" && (mobileNote.NoteID == "" || mobileNote.NoteID == h.postID) {
+		return mobileNote, true
+	}
+
+	return NoteBody{}, false
+}
+
+func getCaption(noteData NoteBody) string {
+	caption := fmt.Sprintf("<b>%s</b>:", html.EscapeString(noteData.User.displayName()))
+	if noteData.Title != "" {
+		caption += fmt.Sprintf("\n<b>%s</b>", html.EscapeString(noteData.Title))
+	}
+	if noteData.Desc != "" {
+		caption += fmt.Sprintf("\n%s", html.EscapeString(noteData.Desc))
 	}
 
 	return caption
 }
 
-func (h *Handler) handleVideo(noteData Note) ([]gotgbot.InputMedia, func()) {
-	videoInfo := h.findFirstAvailableVideoFormat(noteData.Note.Video.Media.Stream)
+func (h *Handler) handleVideo(noteData NoteBody) ([]gotgbot.InputMedia, func()) {
+	videoInfo := h.findFirstAvailableVideoFormat(noteData.Video.Media.Stream)
 	if videoInfo == nil {
 		slog.Error("No valid video format found",
 			"Post Info", []string{h.username, h.postID})
 		return nil, nil
 	}
 
-	stream, cleanup, err := downloader.FetchStreamFromURL(videoInfo.MasterURL)
+	stream, cleanup, err := fetchVideoWithFallback(videoInfo)
 	if err != nil {
 		slog.Error("Failed to download video",
 			"Post Info", []string{h.username, h.postID},
@@ -187,35 +229,72 @@ func (h *Handler) handleVideo(noteData Note) ([]gotgbot.InputMedia, func()) {
 	}}, cleanup
 }
 
-// following the priority: AV1 > H266 > H265 > H264
+func fetchVideoWithFallback(videoInfo VideoInfo) (io.ReadCloser, func(), error) {
+	candidates := make([]string, 0, 1+len(videoInfo.BackupURLs))
+	if videoInfo.MasterURL != "" {
+		candidates = append(candidates, videoInfo.MasterURL)
+	}
+	candidates = append(candidates, videoInfo.BackupURLs...)
+
+	var lastErr error
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		stream, cleanup, err := downloader.FetchStreamFromURL(candidate)
+		if err == nil {
+			return stream, cleanup, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no video stream URL available")
+	}
+	return nil, nil, lastErr
+}
+
 func (h *Handler) findFirstAvailableVideoFormat(stream VideoStream) VideoInfo {
 	formats := [][]VideoInfo{
+		stream.H264,
+		stream.H265,
 		stream.Av1,
 		stream.H266,
-		stream.H265,
-		stream.H264,
 	}
 
 	for _, format := range formats {
-		if len(format) > 0 {
-			return format[0]
+		for _, candidate := range format {
+			if candidate != nil && (candidate.MasterURL != "" || len(candidate.BackupURLs) > 0) {
+				return candidate
+			}
 		}
 	}
 	return nil
 }
 
-func (h *Handler) handleImages(noteData Note) ([]gotgbot.InputMedia, func()) {
-	mediaCount := len(noteData.Note.ImageList)
+func (h *Handler) handleImages(noteData NoteBody) ([]gotgbot.InputMedia, func()) {
+	mediaCount := len(noteData.ImageList)
 	mediaItems := make([]gotgbot.InputMedia, mediaCount)
 
-	results := downloader.DownloadAllMedia(noteData.Note.ImageList, func(index int, media Images) (gotgbot.InputMedia, func(), error) {
-		url := media.URLDefault
+	results := downloader.DownloadAllMedia(noteData.ImageList, func(index int, media Images) (gotgbot.InputMedia, func(), error) {
 		if media.LivePhoto {
-			videoInfo := h.findFirstAvailableVideoFormat(media.Stream)
-			url = videoInfo.MasterURL
+			if videoInfo := h.findFirstAvailableVideoFormat(media.Stream); videoInfo != nil {
+				stream, cleanup, err := fetchVideoWithFallback(videoInfo)
+				if err == nil {
+					sanitized := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Xiaohongshu_%d_%s_%s", index, h.username, h.postID))
+					return &gotgbot.InputMediaVideo{
+						Media:             downloader.InputFileFromReader(sanitized, stream),
+						SupportsStreaming: true,
+					}, cleanup, nil
+				}
+			}
 		}
 
-		stream, cleanup, err := downloader.FetchStreamFromURL(url)
+		mediaURL := media.bestURL()
+		if mediaURL == "" {
+			return nil, nil, fmt.Errorf("no image URL available")
+		}
+
+		stream, cleanup, err := downloader.FetchStreamFromURL(mediaURL)
 		if err != nil {
 			slog.Error("Failed to download image",
 				"Post Info", []string{h.username, h.postID},
@@ -224,13 +303,6 @@ func (h *Handler) handleImages(noteData Note) ([]gotgbot.InputMedia, func()) {
 		}
 
 		sanitized := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Xiaohongshu_%d_%s_%s", index, h.username, h.postID))
-		if media.LivePhoto {
-			return &gotgbot.InputMediaVideo{
-				Media:             downloader.InputFileFromReader(sanitized, stream),
-				SupportsStreaming: true,
-			}, cleanup, nil
-		}
-
 		return &gotgbot.InputMediaPhoto{
 			Media: downloader.InputFileFromReader(sanitized, stream),
 		}, cleanup, nil
