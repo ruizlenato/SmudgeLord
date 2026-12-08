@@ -22,6 +22,58 @@ func isGroup(ctx *ext.Context) bool {
 	return ctx.EffectiveChat != nil && (ctx.EffectiveChat.Type == gotgbot.ChatTypeGroup || ctx.EffectiveChat.Type == gotgbot.ChatTypeSupergroup)
 }
 
+func isGroupAdmin(b *gotgbot.Bot, chatID, userID int64, sender *gotgbot.Sender) bool {
+	if sender != nil && sender.IsAnonymousAdmin() {
+		return true
+	}
+	if userID == 0 {
+		return false
+	}
+	member, err := b.GetChatMember(chatID, userID, nil)
+	if err != nil {
+		slog.Info("Couldn't check chat member admin status", "ChatID", chatID, "UserID", userID, "Error", err.Error())
+		return false
+	}
+	switch member.GetStatus() {
+	case gotgbot.ChatMemberStatusCreator, gotgbot.ChatMemberStatusAdministrator:
+		return true
+	default:
+		return false
+	}
+}
+
+func sendEphemeralNotice(b *gotgbot.Bot, ctx *ext.Context, text string) {
+	opts := &gotgbot.SendMessageOpts{
+		ParseMode:       gotgbot.ParseModeHTML,
+		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
+	}
+	if ctx.EffectiveMessage.From != nil {
+		opts.EphemeralMessageParameters = &gotgbot.EphemeralMessageParameters{
+			ReceiverUserId: ctx.EffectiveMessage.From.Id,
+		}
+	}
+	if _, err := b.SendMessage(ctx.EffectiveChat.Id, text, opts); err != nil && opts.EphemeralMessageParameters != nil {
+		slog.Info("Couldn't send ephemeral message, falling back to a regular one", "ChatID", ctx.EffectiveChat.Id, "Error", err.Error())
+		opts.EphemeralMessageParameters = nil
+		_, _ = b.SendMessage(ctx.EffectiveChat.Id, text, opts)
+	}
+}
+
+func requireGroupAdminCallback(b *gotgbot.Bot, ctx *ext.Context, chat gotgbot.Chat) bool {
+	if !utils.IsGroupLikeChat(chat.Type) {
+		return true
+	}
+	if isGroupAdmin(b, chat.Id, ctx.CallbackQuery.From.Id, nil) {
+		return true
+	}
+	i18n := localization.Get(ctx)
+	_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
+		Text:      i18n("only-admins"),
+		ShowAlert: true,
+	})
+	return false
+}
+
 func disableableHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil {
 		return nil
@@ -165,6 +217,10 @@ func languageMenuCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.CallbackQuery == nil || ctx.CallbackQuery.Message == nil {
 		return nil
 	}
+	chat := ctx.CallbackQuery.Message.GetChat()
+	if !requireGroupAdminCallback(b, ctx, chat) {
+		return nil
+	}
 	i18n := localization.Get(ctx)
 
 	buttons := make([][]gotgbot.InlineKeyboardButton, 0, len(database.AvailableLocales))
@@ -179,7 +235,6 @@ func languageMenuCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: languageFlag + languageName, CallbackData: fmt.Sprintf("setLang %s", lang)}})
 	}
 
-	chat := ctx.CallbackQuery.Message.GetChat()
 	msgID := ctx.CallbackQuery.Message.GetMessageId()
 	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
 		Text:        i18n("language-menu", map[string]any{"languageFlag": i18n("language-flag"), "languageName": i18n("language-name")}),
@@ -195,9 +250,12 @@ func setLanguageCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.CallbackQuery == nil || ctx.CallbackQuery.Message == nil {
 		return nil
 	}
+	chat := ctx.CallbackQuery.Message.GetChat()
+	if !requireGroupAdminCallback(b, ctx, chat) {
+		return nil
+	}
 	i18n := localization.Get(ctx)
 	lang := strings.ReplaceAll(ctx.CallbackQuery.Data, "setLang ", "")
-	chat := ctx.CallbackQuery.Message.GetChat()
 
 	dbQuery := "UPDATE chats SET language = ? WHERE id = ?;"
 	if chat.Type == gotgbot.ChatTypePrivate {
@@ -244,6 +302,16 @@ func configHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
+	var userID int64
+	if ctx.EffectiveMessage.From != nil {
+		userID = ctx.EffectiveMessage.From.Id
+	}
+	if !isGroupAdmin(b, ctx.EffectiveChat.Id, userID, ctx.EffectiveSender) {
+		i18n := localization.Get(ctx)
+		sendEphemeralNotice(b, ctx, i18n("only-admins"))
+		return nil
+	}
+
 	i18n := localization.Get(ctx)
 	_, _ = b.SendRichMessage(ctx.EffectiveChat.Id, gotgbot.InputRichMessage{Blocks: configBlocks(i18n)}, &gotgbot.SendRichMessageOpts{
 		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
@@ -255,8 +323,11 @@ func configCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.CallbackQuery == nil || ctx.CallbackQuery.Message == nil {
 		return nil
 	}
-	i18n := localization.Get(ctx)
 	chat := ctx.CallbackQuery.Message.GetChat()
+	if !requireGroupAdminCallback(b, ctx, chat) {
+		return nil
+	}
+	i18n := localization.Get(ctx)
 	editConfigMenu(b, chat.Id, ctx.CallbackQuery.Message.GetMessageId(), configBlocks(i18n))
 	return nil
 }
@@ -266,6 +337,9 @@ func mediaConfigCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	chat := ctx.CallbackQuery.Message.GetChat()
+	if !requireGroupAdminCallback(b, ctx, chat) {
+		return nil
+	}
 	cfg, err := getMediaConfig(chat.Id)
 	if err != nil {
 		slog.Error("Couldn't query media config", "ChatID", chat.Id, "Error", err.Error())

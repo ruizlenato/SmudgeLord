@@ -48,6 +48,7 @@ error-report-alert = { $summary } Error ID: { $errorId }. Use the button in the 
 error-report-button = 🐞 Report error
 problem-report-button = Report problem
 only-groups = This command can only be used in groups.
+only-admins = You must be a group administrator to use this.
 about-message =
     <b>— SmudgeLord</b>
     SmudgeLord (Smudge The Cat) is a cat that has become a meme on the internet. His fame arose from an image in which he is seen next to a woman shouting angrily
