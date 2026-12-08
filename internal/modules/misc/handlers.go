@@ -142,6 +142,15 @@ func getTranslateLang(text string, ctx *ext.Context) string {
 	return "en"
 }
 
+func commandArguments(text string) string {
+	text = strings.TrimSpace(text)
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
+}
+
 func translateHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil {
 		return nil
@@ -151,21 +160,15 @@ func translateHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	i18n := localization.Get(ctx)
 	text := ""
 
+	arguments := commandArguments(msg.GetText())
 	if msg.ReplyToMessage != nil {
 		replyText := msg.ReplyToMessage.GetText()
 		if replyText == "" {
 			replyText = msg.ReplyToMessage.Caption
 		}
-		text = replyText
-		if len(msg.GetText()) > 4 {
-			text = msg.GetText()[4:] + " " + replyText
-		}
-	} else if len(msg.GetText()) > 4 && strings.Fields(msg.GetText())[0] == "/tr" {
-		text = msg.GetText()[4:]
-	}
-
-	if messageFields := strings.Fields(msg.GetText()); len(messageFields) > 0 && messageFields[0] == "/translate" && len(msg.GetText()) > 11 {
-		text = msg.GetText()[11:]
+		text = strings.TrimSpace(arguments + " " + replyText)
+	} else {
+		text = arguments
 	}
 
 	if text == "" {
@@ -174,8 +177,8 @@ func translateHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	language := getTranslateLang(text, ctx)
-	if strings.HasPrefix(text, language) {
-		text = strings.TrimSpace(strings.Replace(text, language, "", 1))
+	if fields := strings.Fields(text); len(fields) > 0 && fields[0] == language {
+		text = strings.TrimSpace(strings.TrimPrefix(text, language))
 	}
 	if text == "" {
 		_, _ = b.SendMessage(msg.Chat.Id, i18n("translator-no-args-provided"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, ReplyParameters: &gotgbot.ReplyParameters{MessageId: msg.MessageId}})
@@ -219,9 +222,9 @@ func translateHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	for _, sentence := range translation.Sentences {
 		translations = append(translations, sentence.Trans)
 	}
-	textUnescaped, _ := url.QueryUnescape(strings.Join(translations, ""))
+	translated := strings.Join(translations, "")
 
-	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<b>%s</b> -> <b>%s</b>\n<code>%s</code>", translation.Source, targetLang, textUnescaped), &gotgbot.SendMessageOpts{
+	_, _ = b.SendMessage(msg.Chat.Id, fmt.Sprintf("<b>%s</b> -> <b>%s</b>\n<code>%s</code>", html.EscapeString(translation.Source), html.EscapeString(targetLang), html.EscapeString(translated)), &gotgbot.SendMessageOpts{
 		ParseMode:       gotgbot.ParseModeHTML,
 		ReplyParameters: &gotgbot.ReplyParameters{MessageId: msg.MessageId},
 	})
@@ -246,7 +249,7 @@ func weatherHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	weatherQuery := fields[1]
+	weatherQuery := strings.Join(fields[1:], " ")
 	weatherSearchData, err := searchWeather(weatherQuery, strings.Split(chatLang, "-")[0])
 	if err != nil {
 		return nil
