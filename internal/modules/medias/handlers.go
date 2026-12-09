@@ -529,8 +529,6 @@ func sendSingleMedia(
 	if ctx.EffectiveMessage == nil {
 		return nil, fmt.Errorf("missing effective message")
 	}
-	waitForMediaSendSlot(ctx.EffectiveMessage.Chat.Id)
-	waitForGlobalSlot()
 	keyboard := openLinkKeyboard(buttonText, url)
 	replyParams := &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}
 	switch v := media.(type) {
@@ -570,6 +568,8 @@ func sendMediaAndHandleCaption(
 	if ctx.EffectiveMessage == nil {
 		return nil, fmt.Errorf("missing effective message")
 	}
+	waitForMediaSendSlot(ctx.EffectiveMessage.Chat.Id)
+	waitForGlobalSlot()
 	if _, err := b.SendChatActionWithContext(context.Background(), ctx.EffectiveMessage.Chat.Id, chatActionUploadDoc, nil); err != nil {
 		slog.Warn("failed to send chat action", "error", err)
 	}
@@ -585,8 +585,6 @@ func sendMediaAndHandleCaption(
 			sent = append(sent, *wrote)
 		}
 	} else {
-		waitForMediaSendSlot(ctx.EffectiveMessage.Chat.Id)
-		waitForGlobalSlot()
 		normalizeShowCaptionAboveMedia(postInfo.Medias)
 		replies, err := b.SendMediaGroupWithContext(context.Background(), ctx.EffectiveMessage.Chat.Id, postInfo.Medias, &gotgbot.SendMediaGroupOpts{
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
@@ -641,10 +639,6 @@ func sendAsArticle(
 	}
 	chatID := ctx.EffectiveMessage.Chat.Id
 
-	if _, err := b.SendChatActionWithContext(context.Background(), chatID, chatActionUploadDoc, nil); err != nil {
-		slog.Warn("failed to send chat action", "error", err)
-	}
-
 	articleHTML := truncateArticleHTML(postInfo.Article.HTML)
 	mediaList := postInfo.Article.Media
 
@@ -658,6 +652,10 @@ func sendAsArticle(
 
 	waitForMediaSendSlot(chatID)
 	waitForGlobalSlot()
+
+	if _, err := b.SendChatActionWithContext(context.Background(), chatID, chatActionUploadDoc, nil); err != nil {
+		slog.Warn("failed to send chat action", "error", err)
+	}
 
 	raw, err := b.RequestWithContext(context.Background(), "sendRichMessage", map[string]any{
 		"chat_id": chatID,
