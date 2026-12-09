@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	fallbackMaxEntries = 10000
-	fallbackSweepEvery = 1 * time.Minute
+	fallbackMaxEntries        = 10000
+	fallbackSweepEvery        = 1 * time.Minute
+	fallbackFullSweepCooldown = 5 * time.Second
 
 	unhealthyCooldown = 5 * time.Second
 )
@@ -34,11 +35,14 @@ type fallbackEntry struct {
 }
 
 var fallbackStore = struct {
-	mu    sync.RWMutex
-	items map[string]fallbackEntry
+	mu          sync.RWMutex
+	items       map[string]fallbackEntry
+	lastSweepAt time.Time
 }{
 	items: make(map[string]fallbackEntry),
 }
+
+var fallbackCount atomic.Int64
 
 var fallbackJanitorOnce sync.Once
 
@@ -64,22 +68,30 @@ func setFallback(key string, value any, expiration time.Duration) {
 	expiresAt := now.Add(expiration)
 
 	fallbackStore.mu.Lock()
-	if len(fallbackStore.items) >= fallbackMaxEntries {
-		evictFallbackEntriesLocked(now)
-	}
-	if len(fallbackStore.items) >= fallbackMaxEntries {
-		slog.Warn("fallback cache full, skipping in-memory cache set", "key", key, "max_entries", fallbackMaxEntries)
-		fallbackStore.mu.Unlock()
-		return
+	if _, exists := fallbackStore.items[key]; !exists && len(fallbackStore.items) >= fallbackMaxEntries {
+		if now.Sub(fallbackStore.lastSweepAt) >= fallbackFullSweepCooldown {
+			evictFallbackEntriesLocked(now)
+			fallbackStore.lastSweepAt = now
+		}
+		if len(fallbackStore.items) >= fallbackMaxEntries {
+			slog.Warn("fallback cache full, skipping in-memory cache set", "key", key, "max_entries", fallbackMaxEntries)
+			fallbackStore.mu.Unlock()
+			return
+		}
 	}
 	fallbackStore.items[key] = fallbackEntry{
 		value:     valueAsString(value),
 		expiresAt: expiresAt,
 	}
+	fallbackCount.Store(int64(len(fallbackStore.items)))
 	fallbackStore.mu.Unlock()
 }
 
 func getFallback(key string) (string, bool) {
+	if fallbackCount.Load() == 0 {
+		return "", false
+	}
+
 	fallbackStore.mu.RLock()
 	entry, ok := fallbackStore.items[key]
 	fallbackStore.mu.RUnlock()
@@ -90,6 +102,7 @@ func getFallback(key string) (string, bool) {
 	if time.Now().After(entry.expiresAt) {
 		fallbackStore.mu.Lock()
 		delete(fallbackStore.items, key)
+		fallbackCount.Store(int64(len(fallbackStore.items)))
 		fallbackStore.mu.Unlock()
 		return "", false
 	}
@@ -98,8 +111,20 @@ func getFallback(key string) (string, bool) {
 }
 
 func deleteFallback(key string) {
+	if fallbackCount.Load() == 0 {
+		return
+	}
+
+	fallbackStore.mu.RLock()
+	_, exists := fallbackStore.items[key]
+	fallbackStore.mu.RUnlock()
+	if !exists {
+		return
+	}
+
 	fallbackStore.mu.Lock()
 	delete(fallbackStore.items, key)
+	fallbackCount.Store(int64(len(fallbackStore.items)))
 	fallbackStore.mu.Unlock()
 }
 
@@ -120,6 +145,7 @@ func startFallbackJanitor() {
 			now := time.Now()
 			fallbackStore.mu.Lock()
 			evictFallbackEntriesLocked(now)
+			fallbackStore.lastSweepAt = now
 			fallbackStore.mu.Unlock()
 		}
 	}()
@@ -131,6 +157,7 @@ func evictFallbackEntriesLocked(now time.Time) {
 			delete(fallbackStore.items, key)
 		}
 	}
+	fallbackCount.Store(int64(len(fallbackStore.items)))
 }
 
 func RedisClient(addr string, password string, db int) error {
