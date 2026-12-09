@@ -48,42 +48,36 @@ const (
 	chatActionUploadVoice = "upload_voice"
 	chatActionUploadVideo = "upload_video"
 	mediaSendInterval     = 200 * time.Millisecond
+	globalSendInterval    = 50 * time.Millisecond
+	groupTokenCapacity    = 6.0
+	groupTokenRefill      = 3 * time.Second
 	chatLimiterTTL        = 15 * time.Minute
 	chatLimiterSweepEvery = 5 * time.Minute
 	chatMembershipTTL     = 10 * time.Minute
 )
 
 type globalRateLimiter struct {
-	mu              sync.Mutex
-	nextAllowed     time.Time
-	floodWaitUntil  time.Time
-	consecutiveFail int
+	mu          sync.Mutex
+	nextAllowed time.Time
 }
 
-var globalLimiter = &globalRateLimiter{}
+var (
+	globalLimiter       = &globalRateLimiter{}
+	floodWaitRetryRegex = regexp.MustCompile(`retry after (\d+)`)
+)
 
 func waitForGlobalSlot() {
 	globalLimiter.mu.Lock()
-
-	var floodWait time.Duration
-	if time.Now().Before(globalLimiter.floodWaitUntil) {
-		floodWait = time.Until(globalLimiter.floodWaitUntil)
+	now := time.Now()
+	sendAt := now
+	if globalLimiter.nextAllowed.After(sendAt) {
+		sendAt = globalLimiter.nextAllowed
 	}
-
-	var slotWait time.Duration
-	if time.Now().Before(globalLimiter.nextAllowed) {
-		slotWait = time.Until(globalLimiter.nextAllowed)
-	}
-
-	totalWait := floodWait + slotWait
-	globalLimiter.nextAllowed = time.Now().Add(totalWait + mediaSendInterval)
+	globalLimiter.nextAllowed = sendAt.Add(globalSendInterval)
 	globalLimiter.mu.Unlock()
 
-	if floodWait > 0 {
-		slog.Warn("Telegram flood wait active, waiting", "duration", floodWait.Round(time.Second))
-	}
-	if totalWait > 0 {
-		time.Sleep(totalWait)
+	if wait := sendAt.Sub(now); wait > 0 {
+		time.Sleep(wait)
 	}
 }
 
@@ -95,8 +89,7 @@ func parseFloodWaitError(err error) (int, bool) {
 	if !strings.Contains(strings.ToLower(errMsg), "too many requests") {
 		return 0, false
 	}
-	re := regexp.MustCompile(`retry after (\d+)`)
-	matches := re.FindStringSubmatch(errMsg)
+	matches := floodWaitRetryRegex.FindStringSubmatch(errMsg)
 	if len(matches) < 2 {
 		return 0, false
 	}
@@ -107,25 +100,21 @@ func parseFloodWaitError(err error) (int, bool) {
 	return retryAfter, true
 }
 
-func handleFloodWait(retryAfter int) {
-	globalLimiter.mu.Lock()
-	defer globalLimiter.mu.Unlock()
-
-	globalLimiter.floodWaitUntil = time.Now().Add(time.Duration(retryAfter) * time.Second).Add(2 * time.Second)
-	globalLimiter.consecutiveFail++
-	slog.Warn("Flood wait received, updating global limiter",
-		"retry_after", retryAfter,
-		"consecutive_fails", globalLimiter.consecutiveFail,
-		"will_wait_until", globalLimiter.floodWaitUntil.Round(time.Second))
+type chatSendState struct {
+	nextAllowed    time.Time
+	floodWaitUntil time.Time
+	tokens         float64
+	lastRefill     time.Time
+	lastActive     time.Time
 }
 
 var mediaRegex = regexp.MustCompile(regexMedia)
 
 var mediaSendLimiter = struct {
-	mu                sync.Mutex
-	nextAllowedByChat map[int64]time.Time
+	mu    sync.Mutex
+	chats map[int64]*chatSendState
 }{
-	nextAllowedByChat: make(map[int64]time.Time),
+	chats: make(map[int64]*chatSendState),
 }
 
 var unavailableChats = struct {
@@ -137,18 +126,88 @@ var unavailableChats = struct {
 
 var mediaSendLimiterJanitorOnce sync.Once
 
-func waitForMediaSendSlot(chatID int64) {
-	mediaSendLimiterJanitorOnce.Do(startMediaSendLimiterJanitor)
+func getOrCreateChatSendStateLocked(chatID int64, now time.Time) *chatSendState {
+	state, exists := mediaSendLimiter.chats[chatID]
+	if !exists {
+		state = &chatSendState{
+			tokens:     groupTokenCapacity,
+			lastRefill: now,
+			lastActive: now,
+		}
+		mediaSendLimiter.chats[chatID] = state
+	}
+	return state
+}
+
+func handleFloodWait(chatID int64, retryAfter int) {
+	now := time.Now()
+	until := now.Add(time.Duration(retryAfter)*time.Second + 2*time.Second)
 
 	mediaSendLimiter.mu.Lock()
-	sendAt := time.Now()
-	if nextAllowed, exists := mediaSendLimiter.nextAllowedByChat[chatID]; exists && nextAllowed.After(sendAt) {
-		sendAt = nextAllowed
+	state := getOrCreateChatSendStateLocked(chatID, now)
+	if until.After(state.floodWaitUntil) {
+		state.floodWaitUntil = until
 	}
-	mediaSendLimiter.nextAllowedByChat[chatID] = sendAt.Add(mediaSendInterval)
+	state.tokens = 1
+	state.lastRefill = state.floodWaitUntil
+	state.lastActive = now
+	waitUntil := state.floodWaitUntil
 	mediaSendLimiter.mu.Unlock()
 
-	if wait := time.Until(sendAt); wait > 0 {
+	slog.Warn("Flood wait received, pausing chat limiter",
+		"ChatID", chatID,
+		"retry_after", retryAfter,
+		"will_wait_until", waitUntil.Round(time.Second))
+}
+
+func reserveChatSendSlot(chatID int64, isGroup bool, cost int, now time.Time) (wait, floodWait time.Duration) {
+	if cost < 1 {
+		cost = 1
+	}
+
+	mediaSendLimiter.mu.Lock()
+	defer mediaSendLimiter.mu.Unlock()
+
+	state := getOrCreateChatSendStateLocked(chatID, now)
+	state.lastActive = now
+
+	sendAt := now
+	if state.floodWaitUntil.After(now) {
+		floodWait = state.floodWaitUntil.Sub(now)
+		sendAt = state.floodWaitUntil
+	}
+	if state.nextAllowed.After(sendAt) {
+		sendAt = state.nextAllowed
+	}
+
+	if isGroup {
+		if sendAt.After(state.lastRefill) {
+			elapsed := sendAt.Sub(state.lastRefill).Seconds()
+			state.tokens = min(groupTokenCapacity, state.tokens+elapsed/groupTokenRefill.Seconds())
+			state.lastRefill = sendAt
+		}
+		if state.tokens < 1.0 {
+			deficit := 1.0 - state.tokens
+			tokenWait := time.Duration(deficit * float64(groupTokenRefill))
+			sendAt = sendAt.Add(tokenWait)
+			state.tokens = 1.0
+			state.lastRefill = sendAt
+		}
+		state.tokens -= float64(cost)
+	}
+
+	state.nextAllowed = sendAt.Add(mediaSendInterval)
+	return sendAt.Sub(now), floodWait
+}
+
+func waitForMediaSendSlot(chatID int64, isGroup bool, cost int) {
+	mediaSendLimiterJanitorOnce.Do(startMediaSendLimiterJanitor)
+
+	wait, floodWait := reserveChatSendSlot(chatID, isGroup, cost, time.Now())
+	if floodWait > 0 {
+		slog.Info("Chat flood wait active, waiting", "ChatID", chatID, "duration", floodWait.Round(time.Second))
+	}
+	if wait > 0 {
 		time.Sleep(wait)
 	}
 }
@@ -163,9 +222,9 @@ func startMediaSendLimiterJanitor() {
 			cutoff := now.Add(-chatLimiterTTL)
 
 			mediaSendLimiter.mu.Lock()
-			for chatID, nextAllowed := range mediaSendLimiter.nextAllowedByChat {
-				if nextAllowed.Before(cutoff) {
-					delete(mediaSendLimiter.nextAllowedByChat, chatID)
+			for chatID, state := range mediaSendLimiter.chats {
+				if state.lastActive.Before(cutoff) && !state.floodWaitUntil.After(now) {
+					delete(mediaSendLimiter.chats, chatID)
 				}
 			}
 			mediaSendLimiter.mu.Unlock()
@@ -558,20 +617,75 @@ func sendSingleMedia(
 	}
 }
 
+func isCachedInputFile(file gotgbot.InputFileOrString) bool {
+	if file == nil {
+		return false
+	}
+	if fr, ok := file.(*gotgbot.FileReader); ok {
+		return fr.Data == nil
+	}
+	return true
+}
+
+func isCachedMediaBatch(medias []gotgbot.InputMedia) bool {
+	if len(medias) == 0 {
+		return false
+	}
+	for _, m := range medias {
+		switch v := m.(type) {
+		case *gotgbot.InputMediaPhoto:
+			if !isCachedInputFile(v.Media) {
+				return false
+			}
+		case *gotgbot.InputMediaVideo:
+			if !isCachedInputFile(v.Media) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isCachedRichMedia(medias []gotgbot.InputRichMessageMedia) bool {
+	if len(medias) == 0 {
+		return true
+	}
+	for _, item := range medias {
+		switch v := item.Media.(type) {
+		case *gotgbot.InputMediaPhoto:
+			if !isCachedInputFile(v.Media) {
+				return false
+			}
+		case *gotgbot.InputMediaVideo:
+			if !isCachedInputFile(v.Media) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func sendMediaAndHandleCaption(
 	b *gotgbot.Bot,
 	ctx *ext.Context,
 	postInfo downloader.PostInfo,
 	url string,
 	i18n func(string, ...map[string]any) string,
+	showChatAction bool,
 ) ([]gotgbot.Message, error) {
 	if ctx.EffectiveMessage == nil {
 		return nil, fmt.Errorf("missing effective message")
 	}
-	waitForMediaSendSlot(ctx.EffectiveMessage.Chat.Id)
+	waitForMediaSendSlot(ctx.EffectiveMessage.Chat.Id, utils.IsGroupLikeChat(ctx.EffectiveMessage.Chat.Type), len(postInfo.Medias))
 	waitForGlobalSlot()
-	if _, err := b.SendChatActionWithContext(context.Background(), ctx.EffectiveMessage.Chat.Id, chatActionUploadDoc, nil); err != nil {
-		slog.Warn("failed to send chat action", "error", err)
+	if showChatAction {
+		if _, err := b.SendChatActionWithContext(context.Background(), ctx.EffectiveMessage.Chat.Id, chatActionUploadDoc, nil); err != nil {
+			slog.Debug("failed to send chat action", "error", err)
+		}
 	}
 	setMediaCaption(postInfo.Medias[0], postInfo.Caption)
 	var sent []gotgbot.Message
@@ -650,11 +764,13 @@ func sendAsArticle(
 	buttonText := i18n("open-link", map[string]any{"service": postInfo.Service})
 	keyboard := openLinkKeyboard(buttonText, url)
 
-	waitForMediaSendSlot(chatID)
+	waitForMediaSendSlot(chatID, utils.IsGroupLikeChat(ctx.EffectiveMessage.Chat.Type), 1)
 	waitForGlobalSlot()
 
-	if _, err := b.SendChatActionWithContext(context.Background(), chatID, chatActionUploadDoc, nil); err != nil {
-		slog.Warn("failed to send chat action", "error", err)
+	if !isCachedRichMedia(mediaList) {
+		if _, err := b.SendChatActionWithContext(context.Background(), chatID, chatActionUploadDoc, nil); err != nil {
+			slog.Debug("failed to send chat action", "error", err)
+		}
 	}
 
 	raw, err := b.RequestWithContext(context.Background(), "sendRichMessage", map[string]any{
@@ -898,13 +1014,14 @@ func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.Post
 
 		var sent []gotgbot.Message
 		var err error
+		cachedBatch := isCachedMediaBatch(batch.Medias)
 		for attempt := 0; attempt <= maxSendRetries; attempt++ {
-			sent, err = sendMediaAndHandleCaption(b, ctx, batch, url, i18n)
+			sent, err = sendMediaAndHandleCaption(b, ctx, batch, url, i18n, attempt == 0 && !cachedBatch)
 			if err == nil {
 				break
 			}
 			if retryAfter, isFlood := parseFloodWaitError(err); isFlood {
-				handleFloodWait(retryAfter)
+				handleFloodWait(ctx.EffectiveMessage.Chat.Id, retryAfter)
 				continue
 			}
 			if isTransientNetworkError(err) && attempt < maxSendRetries {
@@ -1178,7 +1295,7 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func uploadMediaToLogChannel(ctx context.Context, b *gotgbot.Bot, media gotgbot.InputMedia, invert bool) (*gotgbot.Message, error) {
-	waitForMediaSendSlot(config.LogChannelID)
+	waitForMediaSendSlot(config.LogChannelID, true, 1)
 	waitForGlobalSlot()
 	switch v := media.(type) {
 	case *gotgbot.InputMediaPhoto:
@@ -1336,7 +1453,8 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	var sent *gotgbot.Message
 	switch data[0] {
 	case "_aud":
-		waitForMediaSendSlot(chat.Id)
+		waitForMediaSendSlot(chat.Id, utils.IsGroupLikeChat(chat.Type), 1)
+		waitForGlobalSlot()
 		sent, err = b.SendAudioWithContext(context.Background(), chat.Id, gotgbot.InputFileByReader(filename, mediaFile), &gotgbot.SendAudioOpts{
 			Caption:         caption,
 			ParseMode:       gotgbot.ParseModeHTML,
@@ -1346,7 +1464,8 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: replyToMessageID},
 		})
 	case "_vid":
-		waitForMediaSendSlot(chat.Id)
+		waitForMediaSendSlot(chat.Id, utils.IsGroupLikeChat(chat.Type), 1)
+		waitForGlobalSlot()
 		sent, err = b.SendVideoWithContext(context.Background(), chat.Id, gotgbot.InputFileByReader(filename, mediaFile), &gotgbot.SendVideoOpts{
 			Caption:           caption,
 			ParseMode:         gotgbot.ParseModeHTML,
@@ -1509,10 +1628,12 @@ func trySendCachedYoutubeMedia(ctx *ext.Context, b *gotgbot.Bot, data []string, 
 	reply := &gotgbot.ReplyParameters{MessageId: replyToMessageID}
 	switch data[0] {
 	case "_aud":
-		waitForMediaSendSlot(chat.Id)
+		waitForMediaSendSlot(chat.Id, utils.IsGroupLikeChat(chat.Type), 1)
+		waitForGlobalSlot()
 		_, err = b.SendAudioWithContext(context.Background(), chat.Id, gotgbot.InputFileByID(fileID), &gotgbot.SendAudioOpts{Caption: caption, ParseMode: gotgbot.ParseModeHTML, ReplyParameters: reply})
 	case "_vid":
-		waitForMediaSendSlot(chat.Id)
+		waitForMediaSendSlot(chat.Id, utils.IsGroupLikeChat(chat.Type), 1)
+		waitForGlobalSlot()
 		_, err = b.SendVideoWithContext(context.Background(), chat.Id, gotgbot.InputFileByID(fileID), &gotgbot.SendVideoOpts{Caption: caption, ParseMode: gotgbot.ParseModeHTML, ReplyParameters: reply})
 	}
 	return err == nil, err
