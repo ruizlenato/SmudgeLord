@@ -12,6 +12,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -131,20 +132,39 @@ func extractAnubisChallengeInfo(htmlContent string, challengeURL string) *anubis
 	}
 }
 
+func hasLeadingZeroHex(hash [32]byte, hexDigits int) bool {
+	fullBytes := hexDigits / 2
+	for i := 0; i < fullBytes; i++ {
+		if hash[i] != 0 {
+			return false
+		}
+	}
+	if hexDigits%2 == 1 {
+		return hash[fullBytes] < 0x10
+	}
+	return true
+}
+
 func solvePowChallenge(randomData string, difficulty int) (string, int, error) {
-	targetPrefix := strings.Repeat("0", difficulty)
-	nonce := 0
+	if difficulty < 0 || difficulty > 64 {
+		return "", 0, fmt.Errorf("invalid PoW difficulty: %d", difficulty)
+	}
+
+	prefixLen := len(randomData)
+	buf := make([]byte, prefixLen, prefixLen+20)
+	copy(buf, randomData)
 
 	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		data := fmt.Sprintf("%s%d", randomData, nonce)
-		hash := sha256.Sum256([]byte(data))
-		hashStr := hex.EncodeToString(hash[:])
-
-		if strings.HasPrefix(hashStr, targetPrefix) {
-			return hashStr, nonce, nil
+	for nonce := 0; ; nonce++ {
+		if nonce&4095 == 0 && !time.Now().Before(deadline) {
+			break
 		}
-		nonce++
+
+		candidate := strconv.AppendInt(buf[:prefixLen], int64(nonce), 10)
+		hash := sha256.Sum256(candidate)
+		if hasLeadingZeroHex(hash, difficulty) {
+			return hex.EncodeToString(hash[:]), nonce, nil
+		}
 	}
 
 	return "", 0, fmt.Errorf("PoW challenge not solved within timeout")

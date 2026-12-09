@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -34,7 +35,27 @@ var redlibInstances = []string{
 	"https://redlib.4o1x5.dev",
 }
 
-var redlibRouteCounter uint64
+var (
+	redlibRouteCounter uint64
+	redlibClientsMu    sync.Mutex
+	redlibClients      = make(map[string]*http.Client)
+)
+
+func getRedlibClient(instance string) *http.Client {
+	redlibClientsMu.Lock()
+	defer redlibClientsMu.Unlock()
+
+	if client, exists := redlibClients[instance]; exists {
+		return client
+	}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{
+		Jar:     jar,
+		Timeout: 30 * time.Second,
+	}
+	redlibClients[instance] = client
+	return client
+}
 
 var (
 	postInfoRegex      = regexp.MustCompile(`(?:www.)?reddit.com/(?:user|r)/([^/]+)/comments/([^/]+)`)
@@ -246,10 +267,16 @@ func (h *Handler) getRedlibData() ([]gotgbot.InputMedia, string, bool, func()) {
 }
 
 func (h *Handler) fetchRedlibInstance(targetURL, instance string) (*http.Response, error) {
-	response, err := utils.Request(targetURL, utils.RequestParams{
-		Method:  "GET",
-		Headers: downloader.GenericHeaders,
-	})
+	client := getRedlibClient(instance)
+	req, err := http.NewRequest("GET", targetURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("request build failed: %w", err)
+	}
+	for k, v := range downloader.GenericHeaders {
+		req.Header.Set(k, v)
+	}
+
+	response, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
@@ -265,16 +292,13 @@ func (h *Handler) fetchRedlibInstance(targetURL, instance string) (*http.Respons
 	}
 	response.Body.Close()
 
-	bodyStr := string(body)
+	h.client = client
 
-	if looksLikeBlockPage(bodyStr) {
-		jar, _ := cookiejar.New(nil)
-		client := &http.Client{Jar: jar}
+	if looksLikeBlockPage(string(body)) {
 		challengeResp, err := solveAnubisChallengeForURL(targetURL, client)
 		if err != nil {
 			return nil, fmt.Errorf("failed to solve Anubis challenge: %w", err)
 		}
-		h.client = client
 
 		body, err = io.ReadAll(challengeResp.Body)
 		if err != nil {
