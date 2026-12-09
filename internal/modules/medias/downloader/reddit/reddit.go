@@ -640,7 +640,10 @@ func (h *Handler) getAPIData() *Data {
 		Headers: downloader.GenericHeaders,
 	})
 
-	if err != nil || response.Body == nil || response.StatusCode != 200 {
+	if err != nil || response == nil || response.Body == nil || response.StatusCode != http.StatusOK {
+		if response != nil && response.Body != nil {
+			response.Body.Close()
+		}
 		response, err = utils.Request(fmt.Sprintf("https://api.reddit.com/api/info/?id=t3_%s", h.postID),
 			utils.RequestParams{Method: "GET",
 				Headers: downloader.GenericHeaders})
