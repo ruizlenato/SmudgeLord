@@ -119,13 +119,13 @@ func deletePack(userID int64, packID int64) error {
 	return nil
 }
 
-func packExists(packName string) (bool, error) {
-	var count int
-	err := database.DB.QueryRow("SELECT COUNT(*) FROM sticker_packs WHERE pack_name = ?", packName).Scan(&count)
+func packExists(userID int64, packName string) (bool, error) {
+	var exists bool
+	err := database.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM sticker_packs WHERE user_id = ? AND pack_name = ?)", userID, packName).Scan(&exists)
 	if err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	return exists, nil
 }
 
 func deletePackByName(userID int64, packName string) error {
