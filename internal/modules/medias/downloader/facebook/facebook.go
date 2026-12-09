@@ -12,6 +12,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -466,60 +467,90 @@ func marketplaceIDFromShareCode(shareCode string) string {
 	return ""
 }
 
+const fbSessionTTL = 15 * time.Minute
+
+var (
+	fbSessionMu       sync.Mutex
+	fbSessionClient   *http.Client
+	fbSessionWarmedAt time.Time
+)
+
+func setFacebookBrowserHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.5")
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-Site", "none")
+	req.Header.Set("Sec-Fetch-User", "?1")
+	req.Header.Set("Upgrade-Insecure-Requests", "1")
+	req.Header.Set("Sec-Ch-Ua", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)
+	req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
+	req.Header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
+}
+
+func getFacebookSessionClient(forceRefresh bool) (*http.Client, error) {
+	fbSessionMu.Lock()
+	defer fbSessionMu.Unlock()
+
+	if !forceRefresh && fbSessionClient != nil && time.Since(fbSessionWarmedAt) < fbSessionTTL {
+		return fbSessionClient, nil
+	}
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{
+		Jar:     jar,
+		Timeout: 30 * time.Second,
+	}
+
+	req, err := http.NewRequest("GET", "https://www.facebook.com/", nil)
+	if err != nil {
+		return nil, fmt.Errorf("homepage request failed: %w", err)
+	}
+	setFacebookBrowserHeaders(req)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("homepage request failed: %w", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	fbSessionClient = client
+	fbSessionWarmedAt = time.Now()
+	return client, nil
+}
+
 func fetchPage(targetURL string) (string, error) {
 	const maxAttempts = 3
 
-	setBrowserHeaders := func(req *http.Request) {
-		req.Header.Set("User-Agent", userAgent)
-		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-		req.Header.Set("Accept-Language", "en-US,en;q=0.5")
-		req.Header.Set("Sec-Fetch-Dest", "document")
-		req.Header.Set("Sec-Fetch-Mode", "navigate")
-		req.Header.Set("Sec-Fetch-Site", "none")
-		req.Header.Set("Sec-Fetch-User", "?1")
-		req.Header.Set("Upgrade-Insecure-Requests", "1")
-		req.Header.Set("Sec-Ch-Ua", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)
-		req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
-		req.Header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
-	}
-
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		jar, _ := cookiejar.New(nil)
-		client := &http.Client{Jar: jar}
-
-		req, _ := http.NewRequest("GET", "https://www.facebook.com/", nil)
-		setBrowserHeaders(req)
-		resp, err := client.Do(req)
+		client, err := getFacebookSessionClient(attempt > 1)
 		if err != nil {
 			if attempt == maxAttempts {
-				return "", fmt.Errorf("homepage request failed: %w", err)
+				return "", err
 			}
-			time.Sleep(time.Duration(attempt) * 2 * time.Second)
+			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
-		io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
 
-		time.Sleep(2 * time.Second)
-
-		req2, _ := http.NewRequest("GET", targetURL, nil)
-		setBrowserHeaders(req2)
-		resp2, err := client.Do(req2)
+		req, _ := http.NewRequest("GET", targetURL, nil)
+		setFacebookBrowserHeaders(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			if attempt == maxAttempts {
 				return "", fmt.Errorf("page request failed: %w", err)
 			}
-			time.Sleep(time.Duration(attempt) * 2 * time.Second)
+			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
 
-		body, err := io.ReadAll(resp2.Body)
-		resp2.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
 		if err != nil {
 			if attempt == maxAttempts {
 				return "", fmt.Errorf("failed to read page: %w", err)
 			}
-			time.Sleep(time.Duration(attempt) * 2 * time.Second)
+			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
 
@@ -528,7 +559,7 @@ func fetchPage(targetURL string) (string, error) {
 				return "", fmt.Errorf("page too small (%d bytes), likely blocked", len(body))
 			}
 			slog.Debug("Facebook: page too small, retrying", "URL", targetURL, "Attempt", attempt, "Size", len(body))
-			time.Sleep(time.Duration(attempt) * 2 * time.Second)
+			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
 
