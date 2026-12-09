@@ -189,15 +189,19 @@ func announceHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
 
-	var successCount, errorCount int
+	var chatIDs []int64
 	for rows.Next() {
 		var chatID int64
 		if err := rows.Scan(&chatID); err != nil {
 			continue
 		}
+		chatIDs = append(chatIDs, chatID)
+	}
+	_ = rows.Close()
 
+	var successCount, errorCount int
+	for _, chatID := range chatIDs {
 		_, err := b.SendMessage(chatID, messageText, &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 		if err != nil {
 			errorCount++
