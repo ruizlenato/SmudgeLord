@@ -81,10 +81,13 @@ func (lfm *LastFM) GetRecentTrackAPI(username string) *recentTracks {
 		},
 	})
 
-	if err != nil || response.StatusCode != http.StatusOK {
+	if err != nil || response == nil || response.Body == nil {
 		return nil
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil
+	}
 
 	var recentTracks recentTracks
 	err = json.NewDecoder(response.Body).Decode(&recentTracks)
