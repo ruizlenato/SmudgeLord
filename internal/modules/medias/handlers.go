@@ -62,33 +62,28 @@ type globalRateLimiter struct {
 
 var globalLimiter = &globalRateLimiter{}
 
-var floodWaitRetryRegex = regexp.MustCompile(`retry after (\d+)`)
-
-func reserveGlobalSlot(now time.Time) (wait, floodWait time.Duration) {
-	globalLimiter.mu.Lock()
-	defer globalLimiter.mu.Unlock()
-
-	sendAt := now
-	if globalLimiter.floodWaitUntil.After(now) {
-		floodWait = globalLimiter.floodWaitUntil.Sub(now)
-		sendAt = globalLimiter.floodWaitUntil
-	}
-	if globalLimiter.nextAllowed.After(sendAt) {
-		sendAt = globalLimiter.nextAllowed
-	}
-
-	globalLimiter.nextAllowed = sendAt.Add(mediaSendInterval)
-	return sendAt.Sub(now), floodWait
-}
-
 func waitForGlobalSlot() {
-	wait, floodWait := reserveGlobalSlot(time.Now())
+	globalLimiter.mu.Lock()
+
+	var floodWait time.Duration
+	if time.Now().Before(globalLimiter.floodWaitUntil) {
+		floodWait = time.Until(globalLimiter.floodWaitUntil)
+	}
+
+	var slotWait time.Duration
+	if time.Now().Before(globalLimiter.nextAllowed) {
+		slotWait = time.Until(globalLimiter.nextAllowed)
+	}
+
+	totalWait := floodWait + slotWait
+	globalLimiter.nextAllowed = time.Now().Add(totalWait + mediaSendInterval)
+	globalLimiter.mu.Unlock()
 
 	if floodWait > 0 {
 		slog.Warn("Telegram flood wait active, waiting", "duration", floodWait.Round(time.Second))
 	}
-	if wait > 0 {
-		time.Sleep(wait)
+	if totalWait > 0 {
+		time.Sleep(totalWait)
 	}
 }
 
@@ -100,7 +95,8 @@ func parseFloodWaitError(err error) (int, bool) {
 	if !strings.Contains(strings.ToLower(errMsg), "too many requests") {
 		return 0, false
 	}
-	matches := floodWaitRetryRegex.FindStringSubmatch(errMsg)
+	re := regexp.MustCompile(`retry after (\d+)`)
+	matches := re.FindStringSubmatch(errMsg)
 	if len(matches) < 2 {
 		return 0, false
 	}
@@ -115,10 +111,7 @@ func handleFloodWait(retryAfter int) {
 	globalLimiter.mu.Lock()
 	defer globalLimiter.mu.Unlock()
 
-	until := time.Now().Add(time.Duration(retryAfter)*time.Second + 2*time.Second)
-	if until.After(globalLimiter.floodWaitUntil) {
-		globalLimiter.floodWaitUntil = until
-	}
+	globalLimiter.floodWaitUntil = time.Now().Add(time.Duration(retryAfter) * time.Second).Add(2 * time.Second)
 	globalLimiter.consecutiveFail++
 	slog.Warn("Flood wait received, updating global limiter",
 		"retry_after", retryAfter,
