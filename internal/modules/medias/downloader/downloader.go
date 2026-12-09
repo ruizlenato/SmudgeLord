@@ -587,20 +587,10 @@ func FetchWithClientAndResponse(mediaURL string, client *http.Client, anubisSolv
 			if solveErr != nil {
 				return nil, nil, solveErr
 			}
-			// Re-fetch to get an accurate *http.Response with correct Request.URL
-			req2, err := http.NewRequest("GET", mediaURL, nil)
-			if err != nil {
-				return solvedBody, nil, nil
-			}
-			for k, v := range GenericHeaders {
-				req2.Header.Set(k, v)
-			}
-			resp2, err := client.Do(req2)
-			if err != nil {
-				return solvedBody, nil, nil
-			}
-			defer resp2.Body.Close()
-			return solvedBody, resp2, nil
+			return solvedBody, &http.Response{
+				StatusCode: http.StatusOK,
+				Request:    req,
+			}, nil
 		}
 		return nil, nil, fmt.Errorf("received Anubis challenge page for %s", mediaURL)
 	}
