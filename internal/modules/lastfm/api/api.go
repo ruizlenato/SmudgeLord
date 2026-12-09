@@ -268,6 +268,9 @@ func (lfm *LastFM) GetTopCollageItems(collageType, username, period string, limi
 			if err != nil {
 				return nil, err
 			}
+			if limit > 0 && len(albums) > limit {
+				albums = albums[:limit]
+			}
 			type albumResult struct {
 				idx  int
 				item TopCollageItem
@@ -313,6 +316,9 @@ func (lfm *LastFM) GetTopCollageItems(collageType, username, period string, limi
 			if err != nil {
 				return nil, err
 			}
+			if limit > 0 && len(artists) > limit {
+				artists = artists[:limit]
+			}
 			type artistResult struct {
 				idx  int
 				item TopCollageItem
@@ -352,6 +358,9 @@ func (lfm *LastFM) GetTopCollageItems(collageType, username, period string, limi
 			tracks, err := lfm.GetWeeklyTracks(username, from, to)
 			if err != nil {
 				return nil, err
+			}
+			if limit > 0 && len(tracks) > limit {
+				tracks = tracks[:limit]
 			}
 			items := make([]TopCollageItem, 0, len(tracks))
 			for _, t := range tracks {
@@ -689,10 +698,11 @@ func (lfm *LastFM) ResolveArtistImage(artistName, initial string) string {
 		return ""
 	}
 
-	if cached := lfm.getArtistImageCache(key); isUsableArtistImageURL(cached) {
+	cached := lfm.getArtistImageCache(key)
+	if isUsableArtistImageURL(cached) {
 		return cached
 	}
-	if cached := lfm.getArtistImageCache(key); cached == "__none__" {
+	if cached == "__none__" {
 		return ""
 	}
 

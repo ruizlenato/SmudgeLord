@@ -478,14 +478,6 @@ func collageCallbackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	_, _, _ = b.EditMessageCaption(&gotgbot.EditMessageCaptionOpts{
-		ChatId:      ctx.CallbackQuery.Message.GetChat().Id,
-		MessageId:   ctx.CallbackQuery.Message.GetMessageId(),
-		Caption:     caption,
-		ParseMode:   gotgbot.ParseModeHTML,
-		ReplyMarkup: buildCollageKeyboard(ownerID, collageType, compactPeriodForCallback(period), gridSize, withText),
-	})
-
 	_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, nil)
 	return nil
 }
