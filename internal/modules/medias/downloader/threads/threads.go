@@ -7,6 +7,9 @@ import (
 	"html"
 	"io"
 	"log/slog"
+	"math/big"
+	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -27,8 +30,11 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	}
 
 	graphQLData := handler.getThreadsData()
-	if graphQLData == nil || graphQLData.Data.Data.Edges == nil {
+	if graphQLData == nil {
 		return downloader.PostInfo{}
+	}
+	if len(graphQLData.Data.Data.Edges) == 0 || len(graphQLData.Data.Data.Edges[0].Node.ThreadItems) == 0 {
+		return downloader.NewUnavailablePostInfo(handler.postID)
 	}
 
 	if strings.HasPrefix(graphQLData.Data.Data.Edges[0].Node.ThreadItems[0].Post.TextPostAppInfo.LinkPreviewAttachment.DisplayURL, "instagram.com") {
@@ -60,20 +66,69 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	return postInfo
 }
 
-func (h *Handler) setPostID(url string) bool {
-	h.postURL = url
-	response, err := utils.Request(url, utils.RequestParams{
+const threadsShortcodeAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+var (
+	threadsShortcodeRegex = regexp.MustCompile(`threads\.(?:net|com)/(?:@[^/]+/post|t)/([A-Za-z0-9_-]+)`)
+	threadsPostIDRegex    = regexp.MustCompile(`"post_id"\s*:\s*"(\d+)"`)
+)
+
+func decodeThreadsShortcode(code string) string {
+	if code == "" {
+		return ""
+	}
+	n := new(big.Int)
+	base64Int := big.NewInt(64)
+	for i := 0; i < len(code); i++ {
+		idx := strings.IndexByte(threadsShortcodeAlphabet, code[i])
+		if idx < 0 {
+			return ""
+		}
+		n.Mul(n, base64Int)
+		n.Add(n, big.NewInt(int64(idx)))
+	}
+	if n.Sign() <= 0 {
+		return ""
+	}
+	return n.String()
+}
+
+func extractThreadsPostIDFromHTML(body []byte) string {
+	if matches := threadsPostIDRegex.FindSubmatch(body); len(matches) > 1 {
+		return string(matches[1])
+	}
+	return ""
+}
+
+func (h *Handler) setPostID(postURL string) bool {
+	h.postURL = postURL
+
+	if matches := threadsShortcodeRegex.FindStringSubmatch(postURL); len(matches) > 1 {
+		if decoded := decodeThreadsShortcode(matches[1]); decoded != "" {
+			h.postID = decoded
+			return true
+		}
+	}
+
+	response, err := utils.Request(postURL, utils.RequestParams{
 		Method: "GET",
 		Headers: map[string]string{
-			"User-Agent":     downloader.GenericHeaders["User-Agent"],
-			"Sec-Fetch-Mode": "navigate",
+			"User-Agent":                downloader.GenericHeaders["User-Agent"],
+			"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+			"Sec-Fetch-Dest":            "document",
+			"Sec-Fetch-Mode":            "navigate",
+			"Sec-Fetch-Site":            "none",
+			"Upgrade-Insecure-Requests": "1",
 		},
 	})
-
 	if err != nil {
 		return false
 	}
 	defer response.Body.Close()
+
+	if response.Request != nil && response.Request.URL != nil && strings.Contains(response.Request.URL.RawQuery, "error=invalid_post") {
+		return false
+	}
 
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
@@ -83,35 +138,30 @@ func (h *Handler) setPostID(url string) bool {
 		return false
 	}
 
-	idLocation := strings.Index(string(body), "post_id")
-	if idLocation == -1 {
+	postID := extractThreadsPostIDFromHTML(body)
+	if postID == "" {
 		return false
 	}
-
-	start := idLocation + 10
-	end := strings.Index(string(body)[start:], "\"")
-	if end == -1 {
-		return false
-	}
-	h.postID = string(body)[start : start+end]
+	h.postID = postID
 	return true
 }
 
 func (h *Handler) getThreadsData() ThreadsData {
-	var threadsData ThreadsData
+	const maxAttempts = 2
 
-	lsd := utils.RandomString(10)
-	headers := downloader.CloneHeaders(downloader.GenericHeaders)
-	headers["Content-Type"] = "application/x-www-form-urlencoded"
-	headers["X-Fb-Lsd"] = lsd
-	headers["X-Ig-App-Id"] = "238260118697367"
-	headers["Sec-Fetch-Mode"] = "cors"
-	headers["Sec-Fetch-Site"] = "same-origin"
-	response, err := utils.Request("https://www.threads.com/api/graphql", utils.RequestParams{
-		Method:  "POST",
-		Headers: headers,
-		BodyString: []string{
-			fmt.Sprintf(`variables={
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		lsd := utils.RandomString(10)
+		headers := downloader.CloneHeaders(downloader.GenericHeaders)
+		headers["Content-Type"] = "application/x-www-form-urlencoded"
+		headers["X-Fb-Lsd"] = lsd
+		headers["X-Ig-App-Id"] = "238260118697367"
+		headers["Sec-Fetch-Mode"] = "cors"
+		headers["Sec-Fetch-Site"] = "same-origin"
+		response, err := utils.Request("https://www.threads.com/api/graphql", utils.RequestParams{
+			Method:  "POST",
+			Headers: headers,
+			BodyString: []string{
+				fmt.Sprintf(`variables={
 			"first":1,
 			"postID":"%v",
 			"__relay_internal__pv__BarcelonaIsLoggedInrelayprovider":false,
@@ -121,27 +171,50 @@ func (h *Handler) getThreadsData() ThreadsData {
 			"__relay_internal__pv__BarcelonaOptionalCookiesEnabledrelayprovider":false,
 			"__relay_internal__pv__BarcelonaIsViewCountEnabledrelayprovider":false,
 			"__relay_internal__pv__BarcelonaShouldShowFediverseM075Featuresrelayprovider":false}`, h.postID),
-			`doc_id=7448594591874178`,
-			`lsd=` + lsd,
-		},
-	})
+				`doc_id=7448594591874178`,
+				`lsd=` + lsd,
+			},
+		})
+		if err != nil {
+			continue
+		}
 
-	if err != nil {
-		return nil
+		body, readErr := io.ReadAll(response.Body)
+		statusCode := response.StatusCode
+		response.Body.Close()
+		if readErr != nil {
+			continue
+		}
+
+		if statusCode != http.StatusOK || len(body) == 0 {
+			if attempt < maxAttempts {
+				continue
+			}
+			slog.Warn("Empty or non-200 Threads GQL response",
+				"PostID", h.postID,
+				"PostURL", h.postURL,
+				"StatusCode", statusCode,
+				"Bytes", len(body))
+			return nil
+		}
+
+		var threadsData ThreadsData
+		if err := json.Unmarshal(body, &threadsData); err != nil {
+			if attempt < maxAttempts {
+				continue
+			}
+			slog.Error("Failed to unmarshal Threads GQLData",
+				"PostID", h.postID,
+				"PostURL", h.postURL,
+				"StatusCode", statusCode,
+				"Error", err.Error())
+			return nil
+		}
+
+		return threadsData
 	}
-	defer response.Body.Close()
 
-	err = json.NewDecoder(response.Body).Decode(&threadsData)
-	if err != nil {
-		slog.Error("Failed to unmarshal Threads GQLData",
-			"PostID", h.postID,
-			"PostURL", h.postURL,
-			"StatusCode", response.StatusCode,
-			"Error", err.Error())
-		return nil
-	}
-
-	return threadsData
+	return nil
 }
 
 func (h *Handler) processMedia(data ThreadsData) ([]gotgbot.InputMedia, func()) {
