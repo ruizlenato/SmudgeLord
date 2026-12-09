@@ -3,6 +3,7 @@ package threads
 type Handler struct {
 	username string
 	postID   string
+	postURL  string
 }
 
 type ThreadsData *struct {

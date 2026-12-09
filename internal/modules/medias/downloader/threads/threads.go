@@ -61,6 +61,7 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 }
 
 func (h *Handler) setPostID(url string) bool {
+	h.postURL = url
 	response, err := utils.Request(url, utils.RequestParams{
 		Method: "GET",
 		Headers: map[string]string{
@@ -133,6 +134,9 @@ func (h *Handler) getThreadsData() ThreadsData {
 	err = json.NewDecoder(response.Body).Decode(&threadsData)
 	if err != nil {
 		slog.Error("Failed to unmarshal Threads GQLData",
+			"PostID", h.postID,
+			"PostURL", h.postURL,
+			"StatusCode", response.StatusCode,
 			"Error", err.Error())
 		return nil
 	}
