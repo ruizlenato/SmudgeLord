@@ -75,17 +75,37 @@ func answerKangErrorCallback(b *gotgbot.Bot, callbackID string, userID int64, i1
 	_, _ = b.AnswerCallbackQuery(callbackID, &gotgbot.AnswerCallbackQueryOpts{Text: utils.BuildErrorReportAlert(i18n, "kang-error-summary", errorID), ShowAlert: true})
 }
 
-func sendPrivateStartRequiredMessage(b *gotgbot.Bot, chatID, replyTo int64, i18n func(string, ...map[string]any) string) {
+func isPrivateStartRequiredError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "peer_id_invalid") ||
+		strings.Contains(msg, "bot was blocked by the user") ||
+		strings.Contains(msg, "user_is_blocked") ||
+		strings.Contains(msg, "bot can't initiate conversation")
+}
+
+func sendPrivateStartRequiredMessage(b *gotgbot.Bot, chatID, userID, replyTo int64, i18n func(string, ...map[string]any) string) {
 	opts := &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML}
 	if replyTo > 0 {
 		opts.ReplyParameters = &gotgbot.ReplyParameters{MessageId: replyTo}
+	}
+	if userID > 0 && chatID != userID {
+		opts.EphemeralMessageParameters = &gotgbot.EphemeralMessageParameters{
+			ReceiverUserId: userID,
+		}
 	}
 	if b.User.Username != "" {
 		opts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{
 			Text: i18n("sticker-private-start-button"), Url: fmt.Sprintf("https://t.me/%s?start=stickers", b.User.Username),
 		}}}}
 	}
-	_, _ = b.SendMessage(chatID, i18n("sticker-private-start-required"), opts)
+	if _, err := b.SendMessage(chatID, i18n("sticker-private-start-required"), opts); err != nil && opts.EphemeralMessageParameters != nil {
+		slog.Info("Couldn't send ephemeral message, falling back to a regular one", "ChatID", chatID, "Error", err.Error())
+		opts.EphemeralMessageParameters = nil
+		_, _ = b.SendMessage(chatID, i18n("sticker-private-start-required"), opts)
+	}
 }
 
 func sendMigrationNotice(b *gotgbot.Bot, chatID int64, replyID int, i18n func(string, ...map[string]any) string) {
@@ -266,6 +286,11 @@ func newPackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	uploadedFileID, err := prepareStickerUpload(b, ctx.EffectiveUser.Id, fileID, stickerType, stickerAction)
 	if err != nil {
+		if isPrivateStartRequiredError(err) {
+			_, _ = b.DeleteMessage(chatID, emojiPrompt.MessageId, nil)
+			sendPrivateStartRequiredMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveUser.Id, ctx.EffectiveMessage.MessageId, i18n)
+			return nil
+		}
 		sendKangErrorMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, ctx.EffectiveUser.Id, i18n, "Couldn't upload sticker file", err)
 		return nil
 	}
@@ -276,8 +301,9 @@ func newPackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		EmojiList: []string{packEmoji},
 	}}, nil)
 	if err != nil {
-		if strings.Contains(err.Error(), "PEER_ID_INVALID") {
-			sendPrivateStartRequiredMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, i18n)
+		if isPrivateStartRequiredError(err) {
+			_, _ = b.DeleteMessage(chatID, emojiPrompt.MessageId, nil)
+			sendPrivateStartRequiredMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveUser.Id, ctx.EffectiveMessage.MessageId, i18n)
 			return nil
 		}
 		sendKangErrorMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, ctx.EffectiveUser.Id, i18n, "Couldn't create sticker set", err)
@@ -842,6 +868,13 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 
 	uploadedFileID, err := prepareStickerUpload(b, target.UserID, fileID, stickerType, stickerAction)
 	if err != nil {
+		if isPrivateStartRequiredError(err) {
+			if statusMsgID > 0 {
+				_, _ = b.DeleteMessage(target.ChatID, statusMsgID, nil)
+			}
+			sendPrivateStartRequiredMessage(b, target.ChatID, target.UserID, target.MessageID, i18n)
+			return nil
+		}
 		sendKangErrorMessage(b, target.ChatID, target.MessageID, target.UserID, i18n, "Couldn't upload sticker file", err)
 		return nil
 	}
@@ -850,8 +883,11 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 		title := generateStickerSetTitle(target.UserFirstName, target.UserUsername, 0)
 		emoji, err = createStickerSetWithFallback(b, target.UserID, pack.PackName, title, []gotgbot.InputSticker{{Sticker: gotgbot.InputFileByID(uploadedFileID), Format: stickerType, EmojiList: []string{emoji}}}, nil)
 		if err != nil {
-			if strings.Contains(err.Error(), "PEER_ID_INVALID") {
-				sendPrivateStartRequiredMessage(b, target.ChatID, target.MessageID, i18n)
+			if isPrivateStartRequiredError(err) {
+				if statusMsgID > 0 {
+					_, _ = b.DeleteMessage(target.ChatID, statusMsgID, nil)
+				}
+				sendPrivateStartRequiredMessage(b, target.ChatID, target.UserID, target.MessageID, i18n)
 				return nil
 			}
 			sendKangErrorMessage(b, target.ChatID, target.MessageID, target.UserID, i18n, "Couldn't create sticker set", err)
@@ -873,8 +909,11 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 		}
 		emoji, err = addStickerToSetWithFallback(b, target.UserID, pack.PackName, gotgbot.InputSticker{Sticker: gotgbot.InputFileByID(uploadedFileID), Format: stickerType, EmojiList: []string{emoji}}, nil)
 		if err != nil {
-			if strings.Contains(err.Error(), "PEER_ID_INVALID") {
-				sendPrivateStartRequiredMessage(b, target.ChatID, target.MessageID, i18n)
+			if isPrivateStartRequiredError(err) {
+				if statusMsgID > 0 {
+					_, _ = b.DeleteMessage(target.ChatID, statusMsgID, nil)
+				}
+				sendPrivateStartRequiredMessage(b, target.ChatID, target.UserID, target.MessageID, i18n)
 				return nil
 			}
 			sendKangErrorMessage(b, target.ChatID, target.MessageID, target.UserID, i18n, "Couldn't add sticker to set", err)
@@ -959,8 +998,8 @@ func createNewPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	_, err = createStickerSetWithFallback(b, userID, packName, packTitle, []gotgbot.InputSticker{{Sticker: gotgbot.InputFileByID(kd.FileID), Format: kd.StickerType, EmojiList: []string{emoji}}}, nil)
 	if err != nil {
-		if strings.Contains(err.Error(), "PEER_ID_INVALID") {
-			sendPrivateStartRequiredMessage(b, ctx.CallbackQuery.Message.GetChat().Id, ctx.CallbackQuery.Message.GetMessageId(), i18n)
+		if isPrivateStartRequiredError(err) {
+			sendPrivateStartRequiredMessage(b, ctx.CallbackQuery.Message.GetChat().Id, userID, ctx.CallbackQuery.Message.GetMessageId(), i18n)
 			_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, nil)
 			return nil
 		}
