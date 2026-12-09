@@ -313,17 +313,16 @@ func solveChallenge(challengeB64 string) (string, error) {
 		return "", fmt.Errorf("invalid challenge data")
 	}
 
-	buffer := make([]byte, len(baseHash)+7)
+	prefixLen := len(baseHash)
+	buffer := make([]byte, prefixLen, prefixLen+16)
 	copy(buffer, baseHash)
 
 	for i := 0; i <= maxIndex; i++ {
-		suffix := strconv.Itoa(i)
-		copy(buffer[len(baseHash):], suffix)
-		candidate := buffer[:len(baseHash)+len(suffix)]
+		candidate := strconv.AppendInt(buffer[:prefixLen], int64(i), 10)
 
 		sum := sha256.Sum256(candidate)
 		if bytes.Equal(sum[:], expectedDigest) {
-			payload["d"] = base64.StdEncoding.EncodeToString([]byte(suffix))
+			payload["d"] = base64.StdEncoding.EncodeToString(candidate[prefixLen:])
 			updatedPayload, _ := json.Marshal(payload)
 			return base64.StdEncoding.EncodeToString(updatedPayload), nil
 		}
