@@ -36,8 +36,8 @@ github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 h1:Jamvg5psRI
 github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/redis/go-redis/v9 v9.21.0 h1:FPBE4hhbAke+TLmcY3WkpbDffJEomdqPn3HYiqAtL9E=
 github.com/redis/go-redis/v9 v9.21.0/go.mod h1:v/M13XI1PVCDcm01VtPFOADfZtHf8YW3baQf57KlIkA=
-github.com/ruizlenato/youtubedl v0.0.0-20260703181611-1c2f8020c06f h1:O3WgiCnsCqF/ussrhUUCzIsT6M0JUwPQtlVejgr2gTQ=
-github.com/ruizlenato/youtubedl v0.0.0-20260703181611-1c2f8020c06f/go.mod h1:S72fD1YyOCgJfDb3LdMCU745rHguEjcmVW4/4wVZvOI=
+github.com/ruizlenato/youtubedl v0.0.0-20261210023025-2ac343aa809d h1:zHIyzd9fS9ZFA0yScbi2N0Do//ioVASPKLIoYHB0zlU=
+github.com/ruizlenato/youtubedl v0.0.0-20261210023025-2ac343aa809d/go.mod h1:S72fD1YyOCgJfDb3LdMCU745rHguEjcmVW4/4wVZvOI=
 github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
 github.com/zeebo/xxh3 v1.1.0 h1:s7DLGDK45Dyfg7++yxI0khrfwq9661w9EN78eP/UZVs=

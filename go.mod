@@ -32,6 +32,6 @@ require (
 require (
 	github.com/grafov/m3u8 v0.12.1
 	github.com/redis/go-redis/v9 v9.21.0
-	github.com/ruizlenato/youtubedl v0.0.0-20260703181611-1c2f8020c06f
+	github.com/ruizlenato/youtubedl v0.0.0-20261210023025-2ac343aa809d
 	golang.org/x/image v0.44.0
 )
