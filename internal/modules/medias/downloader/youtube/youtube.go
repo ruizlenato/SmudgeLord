@@ -283,15 +283,50 @@ func downloadAndMerge(youtubeClient *youtubedl.Client, video *youtubedl.Video, v
 	return mergedFile, mergedCleanup, nil
 }
 
-func Downloader(callbackData []string) (*os.File, func(), *youtubedl.Video, error) {
-	youtubeClient := ConfigureYoutubeClient()
-	if youtubeClient == nil {
-		return nil, nil, nil, errors.New("YouTube client unavailable")
+func IsAgeRestrictedError(err error) bool {
+	if err == nil {
+		return false
 	}
+	if errors.Is(err, youtubedl.ErrLoginRequired) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "confirm your age") || strings.Contains(msg, "age restriction")
+}
 
-	video, err := youtubeClient.GetVideo(callbackData[1])
-	if err != nil {
+func isBotCheckError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "not a bot")
+}
+
+func GetVideo(videoURL string) (*youtubedl.Video, *youtubedl.Client, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		youtubeClient := ConfigureYoutubeClient()
+		if youtubeClient == nil {
+			return nil, nil, errors.New("YouTube client unavailable")
+		}
+		video, err := youtubeClient.GetVideo(videoURL)
+		if err == nil {
+			return video, youtubeClient, nil
+		}
+		if IsAgeRestrictedError(err) {
+			return video, youtubeClient, err
+		}
 		invalidateYoutubeClient()
+		if attempt == 0 && isBotCheckError(err) {
+			slog.Info("YouTube bot check triggered, retrying with fresh session", "URL", videoURL)
+			continue
+		}
+		return video, youtubeClient, err
+	}
+	return nil, nil, errors.New("YouTube client unavailable")
+}
+
+func Downloader(callbackData []string) (*os.File, func(), *youtubedl.Video, error) {
+	video, youtubeClient, err := GetVideo(callbackData[1])
+	if err != nil {
 		return nil, nil, video, err
 	}
 
@@ -350,24 +385,19 @@ func GetBestQualityVideoStream(formats []youtubedl.Format) *youtubedl.Format {
 }
 
 func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
-	if videoID, err := youtubedl.ExtractVideoID(videoURL); err == nil {
+	videoID, idErr := youtubedl.ExtractVideoID(videoURL)
+	if idErr == nil {
 		if postInfo, err := downloader.GetMediaCache(videoID); err == nil {
 			return postInfo
 		}
 	}
 
-	youtubeClient := ConfigureYoutubeClient()
-	if youtubeClient == nil {
-		return downloader.PostInfo{}
-	}
-	video, err := youtubeClient.GetVideo(videoURL)
+	video, youtubeClient, err := GetVideo(videoURL)
 	if err != nil {
-		if strings.Contains(err.Error(), "can't bypass age restriction") {
-			slog.Warn("Age restricted video",
-				"URL", videoURL)
-			return downloader.PostInfo{}
+		if IsAgeRestrictedError(err) {
+			slog.Info("Age restricted YouTube video", "URL", videoURL)
+			return downloader.NewUnavailablePostInfoWithReason(videoID, "age-restricted")
 		}
-		invalidateYoutubeClient()
 		slog.Error("Couldn't get video",
 			"URL", videoURL,
 			"Error", err.Error())

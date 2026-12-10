@@ -267,6 +267,8 @@ media-unavailable =
 media-unavailable-geoblocked =
     Este vídeo não está disponível na região do meu servidor, por isso não consigo enviar.
     <b>Se o erro permanecer com outros links, reporte no botão abaixo.</b>
+media-unavailable-age-restricted =
+    Este vídeo possui restrição de idade (+18) e exige login para ser acessado, por isso não consigo baixá-lo.
 media-storage-full =
     O servidor está sem espaço livre para baixar esta mídia no momento.
     <b>Tente novamente mais tarde.</b>

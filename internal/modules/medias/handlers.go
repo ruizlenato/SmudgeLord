@@ -551,6 +551,8 @@ func noMediaMessage(ctx *ext.Context, postInfo downloader.PostInfo) string {
 			return i18n("media-unavailable-geoblocked")
 		case "disk-space":
 			return i18n("media-storage-full")
+		case "age-restricted":
+			return i18n("media-unavailable-age-restricted")
 		}
 		return i18n("media-unavailable")
 	}
@@ -1341,13 +1343,13 @@ func youtubeDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		})
 		return nil
 	}
-	ytClient := youtube.ConfigureYoutubeClient()
-	if ytClient == nil {
-		return nil
-	}
-	video, err := ytClient.GetVideo(videoURL)
+	video, _, err := youtube.GetVideo(videoURL)
 	if err != nil || video == nil || video.Formats == nil {
-		sendMessageWithEphemeralFallback(b, ctx.EffectiveMessage.Chat.Id, i18n("youtube-invalid-url"), &gotgbot.SendMessageOpts{
+		msgKey := "youtube-invalid-url"
+		if youtube.IsAgeRestrictedError(err) {
+			msgKey = "media-unavailable-age-restricted"
+		}
+		sendMessageWithEphemeralFallback(b, ctx.EffectiveMessage.Chat.Id, i18n(msgKey), &gotgbot.SendMessageOpts{
 			ParseMode:                  gotgbot.ParseModeHTML,
 			ReplyParameters:            &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 			EphemeralMessageParameters: ephemeralParams(ctx),
