@@ -228,15 +228,31 @@ func solveAnubisCore(targetURL string, client *http.Client) (body []byte, status
 		elapsedMs,
 	)
 
-	passResp, err := client.Get(passURL)
+	passReq, err := http.NewRequest("GET", passURL, nil)
+	if err != nil {
+		return nil, 0, "", nil, fmt.Errorf("failed to create pass request: %w", err)
+	}
+	for k, v := range downloader.GenericHeaders {
+		passReq.Header.Set(k, v)
+	}
+
+	passResp, err := client.Do(passReq)
 	if err != nil {
 		return nil, 0, "", nil, fmt.Errorf("failed to pass challenge: %w", err)
 	}
 
-	_, err = io.ReadAll(passResp.Body)
+	passBody, err := io.ReadAll(passResp.Body)
 	passResp.Body.Close()
 	if err != nil {
 		return nil, 0, "", nil, fmt.Errorf("failed to read pass response: %w", err)
+	}
+
+	if passResp.StatusCode == http.StatusOK && len(passBody) > 0 && !looksLikeBlockPage(string(passBody)) {
+		reqURL := passResp.Request.URL
+		if reqURL == nil {
+			reqURL, _ = url.Parse(targetURL)
+		}
+		return passBody, passResp.StatusCode, passResp.Header.Get("Content-Type"), reqURL, nil
 	}
 
 	req2, err := http.NewRequest("GET", targetURL, nil)

@@ -27,12 +27,10 @@ import (
 )
 
 var redlibInstances = []string{
-	"https://redlib.catsarch.com",
+	"https://redlib.utilibre.org",
 	"https://red.artemislena.eu",
-	"https://redlib.privacyredirect.com",
-	"https://redlib.nadeko.net",
-	"https://redlib.privadency.com",
-	"https://redlib.4o1x5.dev",
+	"https://redlib.hbubli.cc",
+	"https://safereddit.com",
 }
 
 var (
