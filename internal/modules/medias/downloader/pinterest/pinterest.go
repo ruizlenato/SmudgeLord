@@ -104,11 +104,16 @@ func (h *Handler) resolveShortLink(shortID string) string {
 
 func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func()) {
 	var lastBody []byte
+	var lastFetchErr error
 
 	for attempt := 1; attempt <= pinFetchAttempts; attempt++ {
 		htmlBody, err := h.fetchPinHTML()
 		if err != nil {
-			slog.Error("Failed to fetch Pinterest pin page", "Post", h.postID, "Attempt", attempt, "Error", err.Error())
+			lastFetchErr = err
+			slog.Info("Failed to fetch Pinterest pin page", "Post", h.postID, "Attempt", attempt, "Error", err.Error())
+			if attempt < pinFetchAttempts {
+				time.Sleep(time.Duration(attempt) * pinFetchDelay)
+			}
 			continue
 		}
 		lastBody = htmlBody
@@ -132,16 +137,35 @@ func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func()) {
 		}
 	}
 
-	slog.Error("Failed to extract Pinterest pin data", "Post", h.postID)
+	if pinData := h.fetchOEmbedPinData(); pinData != nil {
+		if medias, cleanup := h.processPinMedia(pinData); medias != nil {
+			slog.Info("Pinterest pin data recovered from oEmbed", "Post", h.postID)
+			return medias, getCaption(pinData), cleanup
+		}
+	}
+
+	if lastFetchErr != nil {
+		slog.Error("Failed to extract Pinterest pin data", "Post", h.postID, "Error", lastFetchErr.Error())
+	} else {
+		slog.Error("Failed to extract Pinterest pin data", "Post", h.postID)
+	}
 	return nil, "", nil
 }
 
 func (h *Handler) fetchPinHTML() ([]byte, error) {
+	headers := downloader.CloneHeaders(downloader.GenericHeaders)
+	headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+	headers["Accept-Language"] = "en-US,en;q=0.9"
+	headers["Sec-Fetch-Dest"] = "document"
+	headers["Sec-Fetch-Mode"] = "navigate"
+	headers["Sec-Fetch-Site"] = "none"
+	headers["Upgrade-Insecure-Requests"] = "1"
+
 	response, err := utils.Request(
 		fmt.Sprintf("https://www.pinterest.com/pin/%s/", h.postID),
 		utils.RequestParams{
 			Method:  "GET",
-			Headers: downloader.GenericHeaders,
+			Headers: headers,
 		},
 	)
 	if err != nil || response == nil || response.Body == nil {
@@ -159,6 +183,43 @@ func (h *Handler) fetchPinHTML() ([]byte, error) {
 	}
 
 	return body, nil
+}
+
+func (h *Handler) fetchOEmbedPinData() *PinData {
+	oembedURL := fmt.Sprintf("https://www.pinterest.com/oembed.json?url=https://www.pinterest.com/pin/%s/", h.postID)
+	response, err := utils.Request(oembedURL, utils.RequestParams{
+		Method:  "GET",
+		Headers: downloader.GenericHeaders,
+	})
+	if err != nil || response == nil || response.Body == nil {
+		return nil
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil
+	}
+
+	var payload struct {
+		Title        string `json:"title"`
+		AuthorName   string `json:"author_name"`
+		AuthorURL    string `json:"author_url"`
+		ThumbnailURL string `json:"thumbnail_url"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil || payload.ThumbnailURL == "" {
+		return nil
+	}
+
+	origURL := strings.Replace(payload.ThumbnailURL, "/236x/", "/originals/", 1)
+	pinData := &PinData{
+		ImagesOrig:    &ImageDetails{URL: origURL},
+		ImageLargeURL: payload.ThumbnailURL,
+		Title:         strings.TrimSpace(payload.Title),
+	}
+	if username := strings.Trim(strings.TrimPrefix(strings.TrimPrefix(payload.AuthorURL, "https://www.pinterest.com/"), "http://www.pinterest.com/"), "/"); username != "" {
+		pinData.Pinner = &Pinner{Username: username}
+	}
+	return pinData
 }
 
 func (h *Handler) extractPinData(htmlBody []byte) *PinData {
@@ -411,7 +472,9 @@ func mergePinData(dst, src *PinData) {
 		dst.NativeCreator = src.NativeCreator
 	}
 	if src.Videos != nil {
-		dst.Videos = src.Videos
+		if dst.Videos == nil || pickBestVideo(src.Videos) != nil {
+			dst.Videos = src.Videos
+		}
 	}
 	if src.CarouselData != nil && len(src.CarouselData.CarouselSlots) > 0 {
 		dst.CarouselData = src.CarouselData
@@ -462,7 +525,9 @@ func (h *Handler) processPinMedia(pinData *PinData) ([]gotgbot.InputMedia, func(
 	}
 
 	if pinData.Videos != nil {
-		return h.handleVideo(pinData)
+		if medias, cleanup := h.handleVideo(pinData); medias != nil {
+			return medias, cleanup
+		}
 	}
 
 	return h.handleImage(pinData)
@@ -542,18 +607,28 @@ func (h *Handler) handleHLSVideo(video *VideoVariant) ([]gotgbot.InputMedia, fun
 }
 
 func (h *Handler) handleImage(pinData *PinData) ([]gotgbot.InputMedia, func()) {
-	imageURL := ""
+	candidates := make([]string, 0, 2)
 	if pinData.ImagesOrig != nil && pinData.ImagesOrig.URL != "" {
-		imageURL = pinData.ImagesOrig.URL
-	} else if pinData.ImageLargeURL != "" {
-		imageURL = pinData.ImageLargeURL
+		candidates = append(candidates, pinData.ImagesOrig.URL)
 	}
-
-	if imageURL == "" {
+	if pinData.ImageLargeURL != "" && (len(candidates) == 0 || pinData.ImageLargeURL != candidates[0]) {
+		candidates = append(candidates, pinData.ImageLargeURL)
+	}
+	if len(candidates) == 0 {
 		return nil, nil
 	}
 
-	stream, cleanup, err := downloader.FetchStreamFromURL(imageURL)
+	var (
+		stream  io.ReadCloser
+		cleanup func()
+		err     error
+	)
+	for _, candidate := range candidates {
+		stream, cleanup, err = downloader.FetchStreamFromURL(candidate)
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
 		slog.Error("Failed to download Pinterest image", "Post", h.postID, "Error", err.Error())
 		return nil, nil
@@ -780,27 +855,50 @@ func (h *Handler) handleCarousel(pinData *PinData) ([]gotgbot.InputMedia, func()
 }
 
 func pickBestVideo(videos *PinVideos) *VideoVariant {
-	candidates := []*VideoVariant{
-		videos.VideoList.V1080P,
-		videos.VideoList.V720P,
-		videos.VideoList.V480P,
-		videos.VideoList.V360P,
-		videos.VideoList.V240P,
-		videos.VideoList.VEXP7,
-		videos.VideoList.VEXP6,
-		videos.VideoList.VEXP5,
-		videos.VideoList.VEXP4,
-		videos.VideoList.VEXP3,
-		videos.VideoList.VEXP2,
-		videos.VideoList.VEXP1,
-		videos.VideoList.VEXP0,
-		videos.VideoList.VHLSV4,
-		videos.VideoList.VHLSV3,
+	if videos == nil {
+		return nil
+	}
+	lists := []VideoList{videos.VideoList, videos.VideoListCamel}
+	for _, list := range lists {
+		candidates := []*VideoVariant{
+			list.V1080P,
+			list.V1080PCamel,
+			list.V720P,
+			list.V720PCamel,
+			list.V480P,
+			list.V480PCamel,
+			list.V360P,
+			list.V360PCamel,
+			list.V240P,
+			list.V240PCamel,
+			list.VEXP7,
+			list.VEXP6,
+			list.VEXP5,
+			list.VEXP4,
+			list.VEXP3,
+			list.VEXP2,
+			list.VEXP1,
+			list.VEXP0,
+			list.VHLSV4,
+			list.VHLSV4Camel,
+			list.VHLSV3,
+			list.VHLSV3Mobile,
+		}
+		for _, v := range candidates {
+			if v != nil && v.URL != "" {
+				return v
+			}
+		}
 	}
 
-	for _, v := range candidates {
-		if v != nil && v.URL != "" {
-			return v
+	for _, u := range videos.VideoURLs {
+		if strings.HasSuffix(u, ".mp4") {
+			return &VideoVariant{URL: u}
+		}
+	}
+	for _, u := range videos.VideoURLs {
+		if strings.HasSuffix(u, ".m3u8") {
+			return &VideoVariant{URL: u}
 		}
 	}
 

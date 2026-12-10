@@ -37,25 +37,34 @@ type PinData struct {
 }
 
 type PinVideos struct {
-	VideoList VideoList `json:"video_list"`
+	VideoList      VideoList `json:"video_list"`
+	VideoListCamel VideoList `json:"videoList"`
+	VideoURLs      []string  `json:"videoUrls"`
 }
 
 type VideoList struct {
-	V720P  *VideoVariant `json:"v_720p"`
-	VHLSV4 *VideoVariant `json:"v_hlsv4"`
-	VHLSV3 *VideoVariant `json:"v_hlsv3"`
-	VEXP0  *VideoVariant `json:"v_exp0"`
-	VEXP1  *VideoVariant `json:"v_exp1"`
-	VEXP2  *VideoVariant `json:"v_exp2"`
-	VEXP3  *VideoVariant `json:"v_exp3"`
-	VEXP4  *VideoVariant `json:"v_exp4"`
-	VEXP5  *VideoVariant `json:"v_exp5"`
-	VEXP6  *VideoVariant `json:"v_exp6"`
-	VEXP7  *VideoVariant `json:"v_exp7"`
-	V360P  *VideoVariant `json:"v_360p"`
-	V480P  *VideoVariant `json:"v_480p"`
-	V1080P *VideoVariant `json:"v_1080p"`
-	V240P  *VideoVariant `json:"v_240p"`
+	V720P        *VideoVariant `json:"v_720p"`
+	V720PCamel   *VideoVariant `json:"v720P"`
+	VHLSV4       *VideoVariant `json:"v_hlsv4"`
+	VHLSV4Camel  *VideoVariant `json:"vHLSV4"`
+	VHLSV3       *VideoVariant `json:"v_hlsv3"`
+	VHLSV3Mobile *VideoVariant `json:"vHLSV3MOBILE"`
+	VEXP0        *VideoVariant `json:"v_exp0"`
+	VEXP1        *VideoVariant `json:"v_exp1"`
+	VEXP2        *VideoVariant `json:"v_exp2"`
+	VEXP3        *VideoVariant `json:"v_exp3"`
+	VEXP4        *VideoVariant `json:"v_exp4"`
+	VEXP5        *VideoVariant `json:"v_exp5"`
+	VEXP6        *VideoVariant `json:"v_exp6"`
+	VEXP7        *VideoVariant `json:"v_exp7"`
+	V360P        *VideoVariant `json:"v_360p"`
+	V360PCamel   *VideoVariant `json:"v360P"`
+	V480P        *VideoVariant `json:"v_480p"`
+	V480PCamel   *VideoVariant `json:"v480P"`
+	V1080P       *VideoVariant `json:"v_1080p"`
+	V1080PCamel  *VideoVariant `json:"v1080P"`
+	V240P        *VideoVariant `json:"v_240p"`
+	V240PCamel   *VideoVariant `json:"v240P"`
 }
 
 type VideoVariant struct {
