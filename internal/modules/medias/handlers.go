@@ -38,7 +38,6 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/youtube"
 	"github.com/ruizlenato/smudgelord/internal/modules/referral"
 	"github.com/ruizlenato/smudgelord/internal/utils"
-	"github.com/ruizlenato/youtubedl"
 )
 
 const (
@@ -1348,6 +1347,10 @@ func youtubeDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		msgKey := "youtube-invalid-url"
 		if youtube.IsAgeRestrictedError(err) {
 			msgKey = "media-unavailable-age-restricted"
+		} else if youtube.IsGeoBlockedError(err) {
+			msgKey = "media-unavailable-geoblocked"
+		} else if youtube.IsUnavailableError(err) {
+			msgKey = "media-unavailable"
 		}
 		sendMessageWithEphemeralFallback(b, ctx.EffectiveMessage.Chat.Id, i18n(msgKey), &gotgbot.SendMessageOpts{
 			ParseMode:                  gotgbot.ParseModeHTML,
@@ -1357,11 +1360,14 @@ func youtubeDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	videoStream := youtube.GetBestQualityVideoStream(video.Formats.Type("video/mp4"))
-	var audioStream youtubedl.Format
-	if len(video.Formats.Itag(140)) > 0 {
-		audioStream = video.Formats.Itag(140)[0]
-	} else {
-		audioStream = video.Formats.WithAudioChannels().Type("audio/mp4")[0]
+	audioStream, audioErr := youtube.GetAudioFormat(video)
+	if videoStream.ItagNo == 0 || audioErr != nil {
+		sendMessageWithEphemeralFallback(b, ctx.EffectiveMessage.Chat.Id, i18n("youtube-invalid-url"), &gotgbot.SendMessageOpts{
+			ParseMode:                  gotgbot.ParseModeHTML,
+			ReplyParameters:            &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
+			EphemeralMessageParameters: ephemeralParams(ctx),
+		})
+		return nil
 	}
 	text := i18n("youtube-video-info", map[string]any{
 		"title":     video.Title,
