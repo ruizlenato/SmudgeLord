@@ -262,6 +262,11 @@ func fetchStreamToTempFile(mediaURL, pattern string, client *http.Client, anubis
 		return nil, nil, fmt.Errorf("received Anubis challenge page for %s", mediaURL)
 	}
 
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp.Body.Close()
+		return nil, nil, fmt.Errorf("unexpected status %d fetching %s", resp.StatusCode, mediaURL)
+	}
+
 	if err := CheckDiskSpace(resp.ContentLength); err != nil {
 		resp.Body.Close()
 		return nil, nil, err
