@@ -8,6 +8,7 @@ import (
 	"html"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -26,33 +27,92 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
-var redlibInstances = []string{
-	"https://redlib.utilibre.org",
-	"https://red.artemislena.eu",
-	"https://redlib.hbubli.cc",
-	"https://safereddit.com",
+const (
+	redlibPageTimeout             = 30 * time.Second
+	redlibMediaTimeout            = 3 * time.Minute
+	redlibInstanceCooldown        = 2 * time.Minute
+	maxConcurrentGalleryDownloads = 4
+)
+
+var (
+	redlibInstances = []string{
+		"https://redlib.utilibre.org",
+		"https://safereddit.com",
+	}
+	redlibFallbackInstances = []string{
+		"https://red.artemislena.eu",
+	}
+)
+
+type redlibClientPair struct {
+	page  *http.Client
+	media *http.Client
 }
 
 var (
 	redlibRouteCounter uint64
 	redlibClientsMu    sync.Mutex
-	redlibClients      = make(map[string]*http.Client)
+	redlibClients      = make(map[string]redlibClientPair)
+	redlibFailedUntil  = make(map[string]time.Time)
 )
 
-func getRedlibClient(instance string) *http.Client {
+func getRedlibClients(instance string) redlibClientPair {
 	redlibClientsMu.Lock()
 	defer redlibClientsMu.Unlock()
 
-	if client, exists := redlibClients[instance]; exists {
-		return client
+	if pair, exists := redlibClients[instance]; exists {
+		return pair
 	}
 	jar, _ := cookiejar.New(nil)
-	client := &http.Client{
-		Jar:     jar,
-		Timeout: 30 * time.Second,
+	if parsedURL, err := url.Parse(instance); err == nil {
+		jar.SetCookies(parsedURL, []*http.Cookie{
+			{Name: "show_nsfw", Value: "on", Path: "/"},
+		})
 	}
-	redlibClients[instance] = client
-	return client
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 25 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   16,
+	}
+	pair := redlibClientPair{
+		page: &http.Client{
+			Jar:       jar,
+			Transport: transport,
+			Timeout:   redlibPageTimeout,
+		},
+		media: &http.Client{
+			Jar:       jar,
+			Transport: transport,
+			Timeout:   redlibMediaTimeout,
+		},
+	}
+	redlibClients[instance] = pair
+	return pair
+}
+
+func isRedlibInstanceInCooldown(instance string) bool {
+	redlibClientsMu.Lock()
+	defer redlibClientsMu.Unlock()
+	until, exists := redlibFailedUntil[instance]
+	if !exists {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(redlibFailedUntil, instance)
+		return false
+	}
+	return true
+}
+
+func markRedlibInstanceFailed(instance string) {
+	redlibClientsMu.Lock()
+	redlibFailedUntil[instance] = time.Now().Add(redlibInstanceCooldown)
+	redlibClientsMu.Unlock()
 }
 
 var (
@@ -203,21 +263,39 @@ func (h *Handler) getRedlibData() ([]gotgbot.InputMedia, string, bool, func()) {
 	postRef := fmt.Sprintf("%s/%s", h.subreddit, h.postID)
 	startIdx := int(atomic.AddUint64(&redlibRouteCounter, 1)-1) % len(redlibInstances)
 
+	ordered := make([]string, 0, len(redlibInstances)+len(redlibFallbackInstances))
+	cooledDown := make([]string, 0, len(redlibInstances)+len(redlibFallbackInstances))
 	for i := 0; i < len(redlibInstances); i++ {
-		idx := (startIdx + i) % len(redlibInstances)
-		instance := redlibInstances[idx]
+		instance := redlibInstances[(startIdx+i)%len(redlibInstances)]
+		if isRedlibInstanceInCooldown(instance) {
+			cooledDown = append(cooledDown, instance)
+			continue
+		}
+		ordered = append(ordered, instance)
+	}
+	for _, instance := range redlibFallbackInstances {
+		if isRedlibInstanceInCooldown(instance) {
+			cooledDown = append(cooledDown, instance)
+			continue
+		}
+		ordered = append(ordered, instance)
+	}
+	ordered = append(ordered, cooledDown...)
+
+	for _, instance := range ordered {
 		targetURL := fmt.Sprintf("%s/r/%s/comments/%s", instance, h.subreddit, h.postID)
 
 		response, err := h.fetchRedlibInstance(targetURL, instance)
 		if err != nil {
-			slog.Warn("Redlib instance failed, trying next", "instance", instance, "Error", err.Error())
+			markRedlibInstanceFailed(instance)
+			slog.Info("Redlib instance failed, trying next", "instance", instance, "post", postRef, "error", err.Error())
 			continue
 		}
 
 		body, err := io.ReadAll(response.Body)
 		_ = response.Body.Close()
 		if err != nil {
-			slog.Warn("Reddit getRedlibData: failed reading response body",
+			slog.Info("Reddit getRedlibData: failed reading response body",
 				"post", postRef,
 				"instance", instance,
 				"error", err.Error())
@@ -256,8 +334,9 @@ func (h *Handler) getRedlibData() ([]gotgbot.InputMedia, string, bool, func()) {
 			}
 		}
 
-		slog.Warn("Reddit getRedlibData: could not extract media",
+		slog.Info("Reddit getRedlibData: could not extract media, trying next",
 			"post", postRef,
+			"instance", instance,
 			"postType", string(postType[1]))
 	}
 
@@ -265,7 +344,7 @@ func (h *Handler) getRedlibData() ([]gotgbot.InputMedia, string, bool, func()) {
 }
 
 func (h *Handler) fetchRedlibInstance(targetURL, instance string) (*http.Response, error) {
-	client := getRedlibClient(instance)
+	clients := getRedlibClients(instance)
 	req, err := http.NewRequest("GET", targetURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("request build failed: %w", err)
@@ -274,7 +353,7 @@ func (h *Handler) fetchRedlibInstance(targetURL, instance string) (*http.Respons
 		req.Header.Set(k, v)
 	}
 
-	response, err := client.Do(req)
+	response, err := clients.page.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
@@ -290,10 +369,10 @@ func (h *Handler) fetchRedlibInstance(targetURL, instance string) (*http.Respons
 	}
 	response.Body.Close()
 
-	h.client = client
+	h.client = clients.media
 
 	if looksLikeBlockPage(string(body)) {
-		challengeResp, err := solveAnubisChallengeForURL(targetURL, client)
+		challengeResp, err := solveAnubisChallengeForURL(targetURL, clients.page)
 		if err != nil {
 			return nil, fmt.Errorf("failed to solve Anubis challenge: %w", err)
 		}
@@ -374,38 +453,40 @@ func (h *Handler) processRedlibVideo(content []byte, response *http.Response) ([
 		videoURL := buildMediaURL(response, string(videoMatch[1]))
 		videoStream, cleanup, err := downloader.FetchStreamWithClient(videoURL, client, h.anubisSolver())
 		if err != nil {
-			slog.Error("Failed to download video", "Post", fmt.Sprintf("%s/%s", h.subreddit, h.postID), "Error", err.Error())
-			return nil, nil
-		}
-		cleanups = append(cleanups, cleanup)
+			slog.Info("Failed to download direct Redlib video, falling back to HLS",
+				"Post", fmt.Sprintf("%s/%s", h.subreddit, h.postID),
+				"Error", err.Error())
+		} else {
+			cleanups = append(cleanups, cleanup)
 
-		var width, height int64
-		if dimsMatch := videoDimsRegex.FindSubmatch(content); len(dimsMatch) >= 3 {
-			if w, err := strconv.Atoi(string(dimsMatch[1])); err == nil {
-				width = int64(w)
+			var width, height int64
+			if dimsMatch := videoDimsRegex.FindSubmatch(content); len(dimsMatch) >= 3 {
+				if w, err := strconv.Atoi(string(dimsMatch[1])); err == nil {
+					width = int64(w)
+				}
+				if h, err := strconv.Atoi(string(dimsMatch[2])); err == nil {
+					height = int64(h)
+				}
 			}
-			if h, err := strconv.Atoi(string(dimsMatch[2])); err == nil {
-				height = int64(h)
-			}
-		}
 
-		thumbnail := h.downloadThumbnail(content, response)
-		filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Reddit_%s_%s", h.subreddit, h.postID))
-		videoMedia := &gotgbot.InputMediaVideo{
-			Media:             downloader.InputFileFromReader(filename, videoStream),
-			SupportsStreaming: true,
-			Width:             width,
-			Height:            height,
+			thumbnail := h.downloadThumbnail(content, response)
+			filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Reddit_%s_%s", h.subreddit, h.postID))
+			videoMedia := &gotgbot.InputMediaVideo{
+				Media:             downloader.InputFileFromReader(filename, videoStream),
+				SupportsStreaming: true,
+				Width:             width,
+				Height:            height,
+			}
+			if thumbnail != nil {
+				videoMedia.Thumbnail = downloader.InputFileFromBytes(filename, thumbnail)
+			}
+			return []gotgbot.InputMedia{videoMedia}, downloader.CombineCleanups(cleanups...)
 		}
-		if thumbnail != nil {
-			videoMedia.Thumbnail = downloader.InputFileFromBytes(filename, thumbnail)
-		}
-		return []gotgbot.InputMedia{videoMedia}, downloader.CombineCleanups(cleanups...)
 	}
 
 	videoTmpFile, videoCleanup, err := downloader.FetchM3U8ToFile(playlistURL, client, h.anubisSolver())
 	if err != nil {
-		slog.Error("Failed to download video from HLS", "Post", fmt.Sprintf("%s/%s", h.subreddit, h.postID), "Error", err.Error())
+		slog.Info("Failed to download video from HLS", "Post", fmt.Sprintf("%s/%s", h.subreddit, h.postID), "Error", err.Error())
 		return nil, nil
 	}
 	cleanups = append(cleanups, videoCleanup)
@@ -566,7 +647,7 @@ func (h *Handler) processRedlibImage(content []byte, response *http.Response) ([
 
 		imageStream, cleanup, err := downloader.FetchStreamWithClient(imageURL, client, h.anubisSolver())
 		if err != nil {
-			slog.Error("Failed to download image", "Post", fmt.Sprintf("%s/%s", h.subreddit, h.postID), "Error", err.Error())
+			slog.Info("Failed to download Redlib image", "Post", fmt.Sprintf("%s/%s", h.subreddit, h.postID), "Error", err.Error())
 			return nil, nil
 		}
 
@@ -591,11 +672,23 @@ func (h *Handler) processRedlibGallery(content [][][]byte, response *http.Respon
 		client = &http.Client{Jar: jar}
 	}
 
+	sem := make(chan struct{}, maxConcurrentGalleryDownloads)
+	var failed atomic.Bool
 	results := downloader.DownloadAllMedia(content, func(index int, galleryItem [][]byte) (gotgbot.InputMedia, func(), error) {
+		if failed.Load() {
+			return nil, nil, fmt.Errorf("gallery download aborted")
+		}
+		sem <- struct{}{}
+		defer func() { <-sem }()
+		if failed.Load() {
+			return nil, nil, fmt.Errorf("gallery download aborted")
+		}
+
 		media := buildMediaURL(response, string(galleryItem[1]))
 
 		file, cleanup, err := downloader.FetchStreamWithClient(media, client, h.anubisSolver())
 		if err != nil {
+			failed.Store(true)
 			return nil, nil, err
 		}
 
@@ -606,19 +699,25 @@ func (h *Handler) processRedlibGallery(content [][][]byte, response *http.Respon
 	})
 
 	var collectedCleanups []func()
-	var hadError bool
+	var failedCount int
+	var firstErr error
 	for _, result := range results {
 		if result.Err != nil {
-			slog.Error("Failed to download media in gallery",
-				"Post", fmt.Sprintf("%s/%s", h.subreddit, h.postID),
-				"Error", result.Err.Error())
-			hadError = true
+			failedCount++
+			if firstErr == nil {
+				firstErr = result.Err
+			}
 			continue
 		}
 		mediaItems[result.Index] = result.Media
 		collectedCleanups = append(collectedCleanups, result.Cleanup)
 	}
-	if hadError {
+	if failedCount > 0 {
+		slog.Info("Failed to download media in Redlib gallery",
+			"Post", fmt.Sprintf("%s/%s", h.subreddit, h.postID),
+			"Failed", failedCount,
+			"Total", mediaCount,
+			"Error", firstErr.Error())
 		downloader.CombineCleanups(collectedCleanups...)()
 		return nil, nil
 	}
