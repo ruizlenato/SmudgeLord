@@ -49,13 +49,17 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 		return postInfo
 	}
 
-	twitterData := handler.getTwitterData()
+	twitterData, unavailableReason := handler.getTwitterData()
 	if twitterData == nil {
 		fxTwitterData := handler.getFxTwitterData()
 		if fxTwitterData != nil {
 			postInfo, cleanup := handler.processFxTwitterAPI(fxTwitterData)
 			postInfo.Cleanup = downloader.CombineCleanups(postInfo.Cleanup, cleanup)
 			return postInfo
+		}
+		if unavailableReason != "" {
+			slog.Info("Twitter post unavailable", "Post ID", handler.postID, "Reason", unavailableReason)
+			return downloader.NewUnavailablePostInfoWithReason(handler.postID, unavailableReason)
 		}
 		return downloader.NewUnavailablePostInfo(handler.postID)
 	}
@@ -445,10 +449,24 @@ func (h *Handler) getGuestToken() string {
 	return res.GuestToken
 }
 
-func (h *Handler) getTwitterData() *TwitterAPIData {
+func isAgeRestrictedResult(res Result) bool {
+	if res.Typename == "TweetTombstone" {
+		return true
+	}
+	if res.Reason == nil {
+		return false
+	}
+	switch *res.Reason {
+	case "NsfwLoggedOut", "NsfwViewerHasNoStatedAge", "NsfwViewerIsUnderage":
+		return true
+	}
+	return false
+}
+
+func (h *Handler) getTwitterData() (*TwitterAPIData, string) {
 	guestToken := h.getGuestToken()
 	if guestToken == "" {
-		return nil
+		return nil, ""
 	}
 
 	headers := make(map[string]string, len(defaultHeaders)+2)
@@ -511,30 +529,29 @@ func (h *Handler) getTwitterData() *TwitterAPIData {
 	})
 
 	if err != nil || response.Body == nil {
-		return nil
+		return nil, ""
 	}
 	defer response.Body.Close()
 
 	var twitterAPIData *TwitterAPIData
 	err = json.NewDecoder(response.Body).Decode(&twitterAPIData)
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 
 	if twitterAPIData != nil &&
 		(*twitterAPIData).Data.TweetResult != nil &&
-		(*twitterAPIData).Data.TweetResult.Reason != nil &&
-		*(*twitterAPIData).Data.TweetResult.Reason == "NsfwLoggedOut" {
-		return nil
+		isAgeRestrictedResult((*twitterAPIData).Data.TweetResult.Result) {
+		return nil, "age-restricted"
 	}
 
 	if twitterAPIData == nil ||
 		(*twitterAPIData).Data.TweetResult == nil ||
 		(*twitterAPIData).Data.TweetResult.Legacy == nil {
-		return nil
+		return nil, ""
 	}
 
-	return twitterAPIData
+	return twitterAPIData, ""
 }
 
 func (h *Handler) getFxTwitterData() *FxTwitterAPIData {

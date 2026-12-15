@@ -264,7 +264,7 @@ media-unavailable-geoblocked =
     This video is not available in my server's region, so I can't send it.
     <b>If the error persists with other links, report it using the button below.</b>
 media-unavailable-age-restricted =
-    This video is age-restricted (+18) and requires signing in to access, so I can't download it.
+    This media is age-restricted (+18) and requires signing in to access, so I can't download it.
 media-storage-full =
     The server is out of free disk space to download this media right now.
     <b>Please try again later.</b>
