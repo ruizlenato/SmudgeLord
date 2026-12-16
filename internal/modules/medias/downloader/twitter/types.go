@@ -136,3 +136,22 @@ type FxTwitterFormat struct {
 	Bitrate   int    `json:"bitrate,omitempty"`
 	Container string `json:"container"`
 }
+
+type VxTwitterTweet struct {
+	TweetID        string           `json:"tweetID"`
+	Text           string           `json:"text"`
+	UserName       string           `json:"user_name"`
+	UserScreenName string           `json:"user_screen_name"`
+	MediaExtended  []VxTwitterMedia `json:"media_extended"`
+	QRT            *VxTwitterTweet  `json:"qrt"`
+}
+
+type VxTwitterMedia struct {
+	URL          string `json:"url"`
+	ThumbnailURL string `json:"thumbnail_url"`
+	Type         string `json:"type"`
+	Size         struct {
+		Width  int `json:"width"`
+		Height int `json:"height"`
+	} `json:"size"`
+}

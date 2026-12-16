@@ -26,6 +26,7 @@ const (
 	twitterAPIURL   = "https://twitter.com/i/api/graphql/2ICDjqPd81tulZcYrtpTuQ/TweetResultByRestId"
 	guestTokenURL   = "https://api.twitter.com/1.1/guest/activate.json"
 	fxTwitterAPIURL = "https://api.fxtwitter.com/status/"
+	vxTwitterAPIURL = "https://api.vxtwitter.com/status/"
 )
 
 var (
@@ -54,6 +55,12 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 		fxTwitterData := handler.getFxTwitterData()
 		if fxTwitterData != nil {
 			postInfo, cleanup := handler.processFxTwitterAPI(fxTwitterData)
+			postInfo.Cleanup = downloader.CombineCleanups(postInfo.Cleanup, cleanup)
+			return postInfo
+		}
+		if vxTwitterData := handler.getVxTwitterData(); vxTwitterData != nil {
+			handler.username = vxTwitterData.Tweet.Author.ScreenName
+			postInfo, cleanup := handler.processFxTwitterAPI(vxTwitterData)
 			postInfo.Cleanup = downloader.CombineCleanups(postInfo.Cleanup, cleanup)
 			return postInfo
 		}
@@ -577,6 +584,60 @@ func (h *Handler) getFxTwitterData() *FxTwitterAPIData {
 	}
 
 	return fxTwitterAPIData
+}
+
+func (h *Handler) getVxTwitterData() *FxTwitterAPIData {
+	retryCaller := downloader.LongRetryCaller()
+
+	response, err := retryCaller.Request(vxTwitterAPIURL+h.postID, utils.RequestParams{
+		Method:  "GET",
+		Headers: downloader.GenericHeaders,
+	})
+	if err != nil || response.Body == nil {
+		return nil
+	}
+	defer response.Body.Close()
+
+	var vxTwitterData VxTwitterTweet
+	if err := json.NewDecoder(response.Body).Decode(&vxTwitterData); err != nil || vxTwitterData.TweetID == "" {
+		return nil
+	}
+
+	return &FxTwitterAPIData{Code: 200, Tweet: vxTwitterData.toFxTwitterTweet()}
+}
+
+func (t VxTwitterTweet) toFxTwitterTweet() FxTwitterTweet {
+	tweet := FxTwitterTweet{
+		Text:   t.Text,
+		Author: FxTwitterAuthor{Name: t.UserName, ScreenName: t.UserScreenName},
+	}
+
+	if len(t.MediaExtended) > 0 {
+		medias := make([]FxTwitterMedia, 0, len(t.MediaExtended))
+		for _, m := range t.MediaExtended {
+			mediaType := "photo"
+			if m.Type == "video" || m.Type == "gif" {
+				mediaType = "video"
+			}
+			medias = append(medias, FxTwitterMedia{
+				URL:          m.URL,
+				ThumbnailURL: m.ThumbnailURL,
+				Width:        m.Size.Width,
+				Height:       m.Size.Height,
+				Type:         mediaType,
+			})
+		}
+		tweet.Media = &struct {
+			All []FxTwitterMedia `json:"all"`
+		}{All: medias}
+	}
+
+	if t.QRT != nil && t.QRT.TweetID != "" {
+		quote := t.QRT.toFxTwitterTweet()
+		tweet.Quote = &quote
+	}
+
+	return tweet
 }
 
 func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader.PostInfo, func()) {
