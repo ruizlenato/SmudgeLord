@@ -1171,12 +1171,19 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 }
 
 func sendNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, i18n func(string, ...map[string]any) string) {
-	sendMessageWithEphemeralFallback(b, ctx.EffectiveMessage.Chat.Id, noMediaMessage(ctx, postInfo), &gotgbot.SendMessageOpts{
+	opts := &gotgbot.SendMessageOpts{
 		ParseMode:                  gotgbot.ParseModeHTML,
 		ReplyParameters:            &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 		EphemeralMessageParameters: ephemeralParams(ctx),
-		ReplyMarkup:                noMediaSupportKeyboard(i18n),
-	})
+	}
+	if !isAgeRestricted(postInfo) {
+		opts.ReplyMarkup = noMediaSupportKeyboard(i18n)
+	}
+	sendMessageWithEphemeralFallback(b, ctx.EffectiveMessage.Chat.Id, noMediaMessage(ctx, postInfo), opts)
+}
+
+func isAgeRestricted(postInfo downloader.PostInfo) bool {
+	return postInfo.Unavailable && strings.EqualFold(strings.TrimSpace(postInfo.UnavailableReason), "age-restricted")
 }
 
 func mediasInlineQuery(b *gotgbot.Bot, ctx *ext.Context) error {
