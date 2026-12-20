@@ -1,0 +1,621 @@
+package youtube
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ruizlenato/youtubedl"
+
+	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
+)
+
+const (
+	invidiousAPITimeout       = 20 * time.Second
+	invidiousInstanceCooldown = 5 * time.Minute
+	invidiousListTTL          = 30 * time.Minute
+	invidiousListURL          = "https://api.invidious.io/instances.json"
+	invidiousChunkSize        = 2 << 20
+	invidiousMaxWorkers       = 8
+	invidiousChunkRetries     = 3
+	invidiousChunkRetryDelay  = 500 * time.Millisecond
+)
+
+var errInvidiousRangeUnsupported = errors.New("Invidious stream does not support range requests")
+
+var invidiousSeedInstances = []string{
+	"https://yt.chocolatemoo53.com",
+	"https://inv.nadeko.net",
+	"https://invidious.nerdvpn.de",
+	"https://invidious.tiekoetter.com",
+}
+
+var (
+	invidiousMu           sync.Mutex
+	invidiousInstances    []string
+	invidiousInstancesExp time.Time
+	invidiousFailedUntil  = make(map[string]time.Time)
+	invidiousRouteCounter uint64
+
+	invidiousHTTPClient = &http.Client{
+		Timeout: invidiousAPITimeout,
+		Transport: &http.Transport{
+			ResponseHeaderTimeout: invidiousAPITimeout,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+		},
+	}
+
+	invidiousStreamClient = &http.Client{
+		Transport: &http.Transport{
+			ResponseHeaderTimeout: 30 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+		},
+	}
+)
+
+type invidiousPayload struct {
+	Title           string           `json:"title"`
+	Author          string           `json:"author"`
+	VideoID         string           `json:"videoId"`
+	LengthSeconds   any              `json:"lengthSeconds"`
+	AdaptiveFormats []map[string]any `json:"adaptiveFormats"`
+	FormatStreams   []map[string]any `json:"formatStreams"`
+	Error           string           `json:"error"`
+}
+
+func fetchInvidiousVideoByURL(videoURL string) (*youtubedl.Video, error) {
+	videoID, err := youtubedl.ExtractVideoID(videoURL)
+	if err != nil {
+		return nil, err
+	}
+
+	video, _, err := fetchInvidiousVideo(videoID)
+	if err != nil {
+		return nil, err
+	}
+
+	slog.Info("YouTube video resolved through Invidious", "URL", videoURL)
+	return video, nil
+}
+
+func fetchInvidiousVideo(videoID string) (*youtubedl.Video, string, error) {
+	var lastErr error
+	for _, instance := range orderedInvidiousInstances() {
+		video, err := fetchInvidiousVideoFromInstance(instance, videoID)
+		if err != nil {
+			markInvidiousInstanceFailed(instance)
+			lastErr = err
+			slog.Info("Invidious instance failed", "Instance", instance, "VideoID", videoID, "Error", err.Error())
+			continue
+		}
+		return video, instance, nil
+	}
+
+	if lastErr == nil {
+		lastErr = errors.New("no Invidious instance available")
+	}
+	return nil, "", lastErr
+}
+
+func fetchInvidiousVideoFromInstance(instance, videoID string) (*youtubedl.Video, error) {
+	response, err := invidiousGet(fmt.Sprintf("%s/api/v1/videos/%s", instance, videoID))
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+
+	var payload invidiousPayload
+	if err := json.NewDecoder(io.LimitReader(response.Body, 16<<20)).Decode(&payload); err != nil {
+		return nil, err
+	}
+
+	if payload.Error != "" {
+		return nil, errors.New(payload.Error)
+	}
+
+	return buildInvidiousVideo(videoID, payload)
+}
+
+func invidiousGet(targetURL string) (*http.Response, error) {
+	request, err := http.NewRequest(http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range downloader.GenericHeaders {
+		request.Header.Set(key, value)
+	}
+
+	response, err := invidiousHTTPClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		response.Body.Close()
+		return nil, fmt.Errorf("unexpected status %d", response.StatusCode)
+	}
+
+	return response, nil
+}
+
+func buildInvidiousVideo(videoID string, payload invidiousPayload) (*youtubedl.Video, error) {
+	video := &youtubedl.Video{
+		ID:       videoID,
+		Title:    payload.Title,
+		Author:   payload.Author,
+		Duration: time.Duration(invidiousInt(payload.LengthSeconds)) * time.Second,
+	}
+
+	rawFormats := make([]map[string]any, 0, len(payload.FormatStreams)+len(payload.AdaptiveFormats))
+	rawFormats = append(rawFormats, payload.FormatStreams...)
+	rawFormats = append(rawFormats, payload.AdaptiveFormats...)
+
+	formats := make([]youtubedl.Format, 0, len(rawFormats))
+	audioSlots := make(map[int]int)
+	audioOriginal := make(map[int]bool)
+	videoItags := make(map[int]bool)
+
+	for _, raw := range rawFormats {
+		format, ok := invidiousFormat(raw)
+		if !ok {
+			continue
+		}
+
+		if format.AudioChannels > 0 {
+			original := strings.Contains(format.URL, "acont%3Doriginal") || strings.Contains(format.URL, "acont=original")
+			if index, exists := audioSlots[format.ItagNo]; exists {
+				if original && !audioOriginal[format.ItagNo] {
+					formats[index] = format
+					audioOriginal[format.ItagNo] = true
+				}
+				continue
+			}
+			audioSlots[format.ItagNo] = len(formats)
+			audioOriginal[format.ItagNo] = original
+		} else {
+			if videoItags[format.ItagNo] {
+				continue
+			}
+			videoItags[format.ItagNo] = true
+		}
+
+		formats = append(formats, format)
+	}
+
+	if !hasInvidiousPlayableFormats(formats) {
+		return nil, errors.New("Invidious response has no playable formats")
+	}
+
+	video.Formats = formats
+	return video, nil
+}
+
+func invidiousFormat(raw map[string]any) (youtubedl.Format, bool) {
+	itag := invidiousInt(raw["itag"])
+	streamURL := invidiousString(raw["url"])
+	if itag == 0 || streamURL == "" {
+		return youtubedl.Format{}, false
+	}
+
+	width, height := invidiousSize(invidiousString(raw["size"]))
+
+	return youtubedl.Format{
+		ItagNo:          itag,
+		URL:             streamURL,
+		MimeType:        invidiousString(raw["type"]),
+		Bitrate:         invidiousInt(raw["bitrate"]),
+		ContentLength:   int64(invidiousInt(raw["clen"])),
+		QualityLabel:    invidiousString(raw["qualityLabel"]),
+		AudioQuality:    invidiousString(raw["audioQuality"]),
+		AudioChannels:   invidiousInt(raw["audioChannels"]),
+		AudioSampleRate: strconv.Itoa(invidiousInt(raw["audioSampleRate"])),
+		FPS:             invidiousInt(raw["fps"]),
+		Width:           width,
+		Height:          height,
+	}, true
+}
+
+func hasInvidiousPlayableFormats(formats []youtubedl.Format) bool {
+	hasVideo := false
+	hasAudio := false
+
+	for _, format := range formats {
+		if format.URL == "" {
+			continue
+		}
+		if strings.Contains(format.MimeType, "video/mp4") && format.QualityLabel != "" {
+			hasVideo = true
+		}
+		if format.AudioChannels > 0 {
+			hasAudio = true
+		}
+	}
+
+	return hasVideo && hasAudio
+}
+
+func invidiousInt(value any) int {
+	switch typed := value.(type) {
+	case float64:
+		return int(typed)
+	case json.Number:
+		number, err := typed.Int64()
+		if err != nil {
+			return 0
+		}
+		return int(number)
+	case string:
+		number, err := strconv.Atoi(strings.TrimSpace(typed))
+		if err != nil {
+			return 0
+		}
+		return number
+	}
+	return 0
+}
+
+func invidiousString(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return typed
+	case float64:
+		return strconv.FormatFloat(typed, 'f', -1, 64)
+	}
+	return ""
+}
+
+func invidiousSize(size string) (int, int) {
+	parts := strings.SplitN(size, "x", 2)
+	if len(parts) != 2 {
+		return 0, 0
+	}
+
+	width, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, 0
+	}
+	height, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, 0
+	}
+
+	return width, height
+}
+
+func invidiousInstanceList() []string {
+	invidiousMu.Lock()
+	cached := invidiousInstances
+	valid := len(cached) > 0 && time.Now().Before(invidiousInstancesExp)
+	invidiousMu.Unlock()
+
+	if valid {
+		return cached
+	}
+
+	fetched := fetchInvidiousInstanceList()
+
+	invidiousMu.Lock()
+	defer invidiousMu.Unlock()
+
+	merged := make([]string, 0, len(fetched)+len(invidiousSeedInstances))
+	seen := make(map[string]bool, len(fetched)+len(invidiousSeedInstances))
+	for _, instance := range append(fetched, invidiousSeedInstances...) {
+		if instance == "" || seen[instance] {
+			continue
+		}
+		seen[instance] = true
+		merged = append(merged, instance)
+	}
+
+	if len(merged) > 0 {
+		invidiousInstances = merged
+		invidiousInstancesExp = time.Now().Add(invidiousListTTL)
+	}
+
+	return invidiousInstances
+}
+
+func fetchInvidiousInstanceList() []string {
+	response, err := invidiousGet(invidiousListURL)
+	if err != nil {
+		return nil
+	}
+	defer response.Body.Close()
+
+	var entries [][]any
+	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&entries); err != nil {
+		return nil
+	}
+
+	instances := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if len(entry) < 2 {
+			continue
+		}
+		host, _ := entry[0].(string)
+		meta, _ := entry[1].(map[string]any)
+		api, _ := meta["api"].(bool)
+		if host == "" || !api {
+			continue
+		}
+		instances = append(instances, "https://"+host)
+	}
+
+	return instances
+}
+
+func orderedInvidiousInstances() []string {
+	list := invidiousInstanceList()
+	if len(list) == 0 {
+		return nil
+	}
+
+	start := int(atomic.AddUint64(&invidiousRouteCounter, 1)-1) % len(list)
+	ordered := make([]string, 0, len(list))
+	cooledDown := make([]string, 0, len(list))
+
+	for i := 0; i < len(list); i++ {
+		instance := list[(start+i)%len(list)]
+		if isInvidiousInstanceInCooldown(instance) {
+			cooledDown = append(cooledDown, instance)
+			continue
+		}
+		ordered = append(ordered, instance)
+	}
+
+	return append(ordered, cooledDown...)
+}
+
+func isInvidiousInstanceInCooldown(instance string) bool {
+	invidiousMu.Lock()
+	defer invidiousMu.Unlock()
+
+	until, exists := invidiousFailedUntil[instance]
+	if !exists {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(invidiousFailedUntil, instance)
+		return false
+	}
+	return true
+}
+
+func markInvidiousInstanceFailed(instance string) {
+	invidiousMu.Lock()
+	invidiousFailedUntil[instance] = time.Now().Add(invidiousInstanceCooldown)
+	invidiousMu.Unlock()
+}
+
+func downloadInvidiousFormat(video *youtubedl.Video, format *youtubedl.Format) (*os.File, func(), error) {
+	if format == nil || format.URL == "" {
+		return nil, nil, errors.New("YouTube — Invidious format has no stream URL")
+	}
+
+	file, cleanup, err := tryInvidiousStreamURLs([]string{format.URL}, format.ContentLength)
+	if err == nil {
+		return file, cleanup, nil
+	}
+	if isInvidiousDiskSpaceError(err) {
+		return nil, nil, err
+	}
+
+	if fallbackURLs := invidiousFallbackStreamURLs(video, format); len(fallbackURLs) > 0 {
+		fallbackFile, fallbackCleanup, fallbackErr := tryInvidiousStreamURLs(fallbackURLs, format.ContentLength)
+		if fallbackErr == nil {
+			return fallbackFile, fallbackCleanup, nil
+		}
+		if isInvidiousDiskSpaceError(fallbackErr) {
+			return nil, nil, fallbackErr
+		}
+		err = fallbackErr
+	}
+
+	return nil, nil, fmt.Errorf("YouTube — Failed to download Invidious stream: %w", err)
+}
+
+func tryInvidiousStreamURLs(streamURLs []string, contentLength int64) (*os.File, func(), error) {
+	var lastErr error
+	for _, streamURL := range streamURLs {
+		file, cleanup, err := downloadInvidiousRanged(streamURL, contentLength)
+		if err == nil {
+			return file, cleanup, nil
+		}
+		if isInvidiousDiskSpaceError(err) {
+			return nil, nil, err
+		}
+		lastErr = err
+
+		file, cleanup, err = downloader.FetchStreamWithClient(streamURL, invidiousStreamClient, nil)
+		if err == nil {
+			return file, cleanup, nil
+		}
+		if isInvidiousDiskSpaceError(err) {
+			return nil, nil, err
+		}
+		lastErr = err
+	}
+
+	if lastErr == nil {
+		lastErr = errors.New("no stream URL available")
+	}
+	return nil, nil, lastErr
+}
+
+func downloadInvidiousRanged(streamURL string, contentLength int64) (*os.File, func(), error) {
+	if contentLength <= 0 {
+		return nil, nil, errInvidiousRangeUnsupported
+	}
+
+	if err := downloader.CheckDiskSpace(contentLength); err != nil {
+		return nil, nil, err
+	}
+
+	tmpFile, err := os.CreateTemp("", "smudgelord-media-*")
+	if err != nil {
+		return nil, nil, err
+	}
+
+	cleanup := func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpFile.Name())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	chunkCount := (contentLength + invidiousChunkSize - 1) / invidiousChunkSize
+	var (
+		next     atomic.Int64
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+
+	fail := func(failure error) {
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = failure
+			cancel()
+		}
+		errMu.Unlock()
+	}
+
+	for worker := 0; worker < invidiousMaxWorkers; worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				index := next.Add(1) - 1
+				if index >= chunkCount || ctx.Err() != nil {
+					return
+				}
+
+				from := index * invidiousChunkSize
+				to := from + invidiousChunkSize - 1
+				if to > contentLength-1 {
+					to = contentLength - 1
+				}
+
+				data, err := fetchInvidiousRange(ctx, streamURL, from, to)
+				if err != nil {
+					fail(err)
+					return
+				}
+
+				if int64(len(data)) != to-from+1 {
+					fail(fmt.Errorf("chunk %d-%d has invalid size: expected=%d actual=%d", from, to, to-from+1, len(data)))
+					return
+				}
+
+				if _, err := tmpFile.WriteAt(data, from); err != nil {
+					fail(err)
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	if firstErr != nil {
+		cleanup()
+		return nil, nil, firstErr
+	}
+
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+
+	return tmpFile, cleanup, nil
+}
+
+func fetchInvidiousRange(ctx context.Context, streamURL string, from, to int64) ([]byte, error) {
+	var lastErr error
+	for attempt := 0; attempt < invidiousChunkRetries; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		data, err := fetchInvidiousRangeOnce(ctx, streamURL, from, to)
+		if err == nil {
+			return data, nil
+		}
+
+		lastErr = err
+		if errors.Is(err, errInvidiousRangeUnsupported) {
+			return nil, err
+		}
+
+		if attempt < invidiousChunkRetries-1 {
+			time.Sleep(invidiousChunkRetryDelay)
+		}
+	}
+
+	return nil, lastErr
+}
+
+func fetchInvidiousRangeOnce(ctx context.Context, streamURL string, from, to int64) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range downloader.GenericHeaders {
+		request.Header.Set(key, value)
+	}
+	request.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, to))
+
+	response, err := invidiousStreamClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode == http.StatusOK {
+		return nil, errInvidiousRangeUnsupported
+	}
+	if response.StatusCode != http.StatusPartialContent {
+		return nil, fmt.Errorf("unexpected status %d", response.StatusCode)
+	}
+
+	return io.ReadAll(io.LimitReader(response.Body, to-from+1))
+}
+
+func isInvidiousDiskSpaceError(err error) bool {
+	var diskErr *downloader.DiskSpaceError
+	return errors.As(err, &diskErr)
+}
+
+func invidiousFallbackStreamURLs(video *youtubedl.Video, format *youtubedl.Format) []string {
+	if video == nil || video.ID == "" {
+		return nil
+	}
+
+	refreshed, instance, err := fetchInvidiousVideo(video.ID)
+	if err != nil {
+		return nil
+	}
+
+	fallbackURLs := make([]string, 0, 2)
+	for _, refreshedFormat := range refreshed.Formats {
+		if refreshedFormat.ItagNo == format.ItagNo && refreshedFormat.URL != "" && refreshedFormat.URL != format.URL {
+			fallbackURLs = append(fallbackURLs, refreshedFormat.URL)
+			break
+		}
+	}
+
+	return append(fallbackURLs, fmt.Sprintf("%s/latest_version?id=%s&itag=%d&local=true", instance, video.ID, format.ItagNo))
+}

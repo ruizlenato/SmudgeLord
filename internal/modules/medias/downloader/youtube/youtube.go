@@ -31,8 +31,8 @@ const (
 )
 
 var (
-	ytPrimaryProfiles  = []string{"VISIONOS", "VISIONOS", "VISIONOS"}
-	ytDirectProfiles   = []string{"VISIONOS", "VISIONOS"}
+	ytPrimaryProfiles  = []string{"VISIONOS"}
+	ytDirectProfiles   = []string{"VISIONOS"}
 	ytFallbackProfiles = []string{"IOS", "ANDROID"}
 )
 
@@ -250,6 +250,10 @@ func isNonRetryableStreamError(err error) bool {
 }
 
 func downloadStreamToFile(youtubeClient *youtubedl.Client, video *youtubedl.Video, format *youtubedl.Format) (*os.File, func(), error) {
+	if youtubeClient == nil {
+		return downloadInvidiousFormat(video, format)
+	}
+
 	if format.ContentLength > 0 {
 		if err := downloader.CheckDiskSpace(format.ContentLength); err != nil {
 			return nil, nil, err
@@ -445,6 +449,11 @@ func getVideoWithProfiles(videoURL string, primaryProfiles, directProfiles []str
 		if directErr == nil || IsAgeRestrictedError(directErr) {
 			return directVideo, directClient, directErr
 		}
+		if isBotCheckError(directErr) || IsGeoBlockedError(directErr) {
+			if invidiousVideo, invidiousErr := fetchInvidiousVideoByURL(videoURL); invidiousErr == nil {
+				return invidiousVideo, nil, nil
+			}
+		}
 		if isBotCheckError(directErr) {
 			fbVideo, fbClient, fbErr := fetchVideoAcrossClients(videoURL, func(_ bool) (*youtubedl.Client, error) {
 				return createDirectYoutubeClient()
@@ -460,6 +469,9 @@ func getVideoWithProfiles(videoURL string, primaryProfiles, directProfiles []str
 	}
 
 	if isBotCheckError(err) {
+		if invidiousVideo, invidiousErr := fetchInvidiousVideoByURL(videoURL); invidiousErr == nil {
+			return invidiousVideo, nil, nil
+		}
 		fbVideo, fbClient, fbErr := fetchVideoAcrossClients(videoURL, primaryClientFn, ytFallbackProfiles)
 		if fbErr == nil || IsAgeRestrictedError(fbErr) {
 			return fbVideo, fbClient, fbErr
