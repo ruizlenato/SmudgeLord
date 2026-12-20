@@ -2,11 +2,14 @@
 package sudoers
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -17,6 +20,13 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/database"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/utils"
+)
+
+const (
+	announceProgressInterval = 5 * time.Second
+	announceFloodRetries     = 5
+	announceDefaultFloodWait = 5 * time.Second
+	announceMaxFloodWait     = 60 * time.Second
 )
 
 var announceState struct {
@@ -108,6 +118,47 @@ func announceConfirmBlocks(content announceContent) []gotgbot.InputRichBlock {
 	return blocks
 }
 
+func announceSendingBlocks() []gotgbot.InputRichBlock {
+	return []gotgbot.InputRichBlock{
+		utils.RichParagraph(utils.RichBold("Sending…")),
+	}
+}
+
+func announceProgressBlocks(processed, successCount, errorCount, total int) []gotgbot.InputRichBlock {
+	return []gotgbot.InputRichBlock{
+		utils.RichParagraph(utils.RichBold("Sending…")),
+		utils.RichParagraph(utils.RichText(fmt.Sprintf("%d/%d", processed, total))),
+		utils.RichParagraph(
+			utils.RichBold("Sent:"),
+			utils.RichText(fmt.Sprintf(" %d", successCount)),
+			utils.RichText("  "),
+			utils.RichBold("Unsent:"),
+			utils.RichText(fmt.Sprintf(" %d", errorCount)),
+		),
+	}
+}
+
+func announceReportBlocks(successCount, errorCount int) []gotgbot.InputRichBlock {
+	return []gotgbot.InputRichBlock{
+		utils.RichParagraph(
+			utils.RichBold("Messages sent successfully:"),
+			utils.RichText(fmt.Sprintf(" %d", successCount)),
+		),
+		utils.RichParagraph(
+			utils.RichBold("Messages unsent:"),
+			utils.RichText(fmt.Sprintf(" %d", errorCount)),
+		),
+	}
+}
+
+func editAnnounceMessage(b *gotgbot.Bot, chatID, messageID int64, blocks []gotgbot.InputRichBlock) {
+	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
+		ChatId:      chatID,
+		MessageId:   messageID,
+		RichMessage: &gotgbot.InputRichMessage{Blocks: blocks},
+	})
+}
+
 func updateAnnounceMessage(b *gotgbot.Bot, chatID, messageID int64, blocks []gotgbot.InputRichBlock) {
 	if _, _, err := b.EditMessageText(&gotgbot.EditMessageTextOpts{
 		ChatId:      chatID,
@@ -120,15 +171,116 @@ func updateAnnounceMessage(b *gotgbot.Bot, chatID, messageID int64, blocks []got
 	_, _ = b.SendRichMessage(chatID, gotgbot.InputRichMessage{Blocks: blocks}, &gotgbot.SendRichMessageOpts{})
 }
 
+func announceFloodWait(err error) (time.Duration, bool) {
+	var telegramErr *gotgbot.TelegramError
+	if !errors.As(err, &telegramErr) || telegramErr.Code != http.StatusTooManyRequests {
+		return 0, false
+	}
+
+	if telegramErr.ResponseParams != nil && telegramErr.ResponseParams.RetryAfter > 0 {
+		return min(time.Duration(telegramErr.ResponseParams.RetryAfter)*time.Second, announceMaxFloodWait), true
+	}
+
+	return announceDefaultFloodWait, true
+}
+
 func sendAnnounce(b *gotgbot.Bot, chatID int64, content announceContent) error {
-	if len(content.blocks) > 0 {
-		if _, err := b.SendRichMessage(chatID, gotgbot.InputRichMessage{Blocks: content.blocks}, &gotgbot.SendRichMessageOpts{}); err == nil {
+	var lastErr error
+	for attempt := 0; attempt < announceFloodRetries; attempt++ {
+		err := sendAnnounceOnce(b, chatID, content)
+		if err == nil {
 			return nil
+		}
+
+		lastErr = err
+		wait, isFloodWait := announceFloodWait(err)
+		if !isFloodWait {
+			return err
+		}
+
+		time.Sleep(wait)
+	}
+
+	return lastErr
+}
+
+func sendAnnounceOnce(b *gotgbot.Bot, chatID int64, content announceContent) error {
+	if len(content.blocks) > 0 {
+		_, err := b.SendRichMessage(chatID, gotgbot.InputRichMessage{Blocks: content.blocks}, &gotgbot.SendRichMessageOpts{})
+		if err == nil {
+			return nil
+		}
+		if _, isFloodWait := announceFloodWait(err); isFloodWait {
+			return err
 		}
 	}
 
 	_, err := b.SendMessage(chatID, content.text, &gotgbot.SendMessageOpts{Entities: content.entities})
 	return err
+}
+
+func announceRecipients(lang, broadcastType string) ([]int64, error) {
+	var query string
+	var args []any
+	switch broadcastType {
+	case "groups":
+		query = "SELECT id FROM chats WHERE language = ?;"
+		args = []any{lang}
+	case "users":
+		query = "SELECT id FROM users WHERE language = ?;"
+		args = []any{lang}
+	default:
+		query = "SELECT id FROM users WHERE language = ? UNION ALL SELECT id FROM chats WHERE language = ?;"
+		args = []any{lang, lang}
+	}
+
+	rows, err := database.DB.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	chatIDs := make([]int64, 0, 64)
+	for rows.Next() {
+		var chatID int64
+		if err := rows.Scan(&chatID); err != nil {
+			continue
+		}
+		chatIDs = append(chatIDs, chatID)
+	}
+
+	return chatIDs, rows.Err()
+}
+
+func announceBroadcast(b *gotgbot.Bot, chatID, messageID int64, content announceContent, lang, broadcastType string) {
+	chatIDs, err := announceRecipients(lang, broadcastType)
+	if err != nil {
+		slog.Error("Couldn't list announce recipients", "Lang", lang, "Type", broadcastType, "Error", err.Error())
+		editAnnounceMessage(b, chatID, messageID, []gotgbot.InputRichBlock{
+			utils.RichParagraph(utils.RichBold("Broadcast failed:")),
+			utils.RichParagraph(utils.RichText(err.Error())),
+		})
+		return
+	}
+
+	var successCount, errorCount int
+	lastProgress := time.Now()
+
+	for index, target := range chatIDs {
+		if err := sendAnnounce(b, target, content); err != nil {
+			errorCount++
+		} else {
+			successCount++
+		}
+
+		if index+1 < len(chatIDs) && time.Since(lastProgress) >= announceProgressInterval {
+			lastProgress = time.Now()
+			editAnnounceMessage(b, chatID, messageID, announceProgressBlocks(index+1, successCount, errorCount, len(chatIDs)))
+		}
+	}
+
+	slog.Info("Announce broadcast finished", "Lang", lang, "Type", broadcastType, "Sent", successCount, "Unsent", errorCount)
+	editAnnounceMessage(b, chatID, messageID, announceReportBlocks(successCount, errorCount))
 }
 
 func announceHandler(b *gotgbot.Bot, ctx *ext.Context) error {
@@ -141,6 +293,10 @@ func announceHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	if (ctx.EffectiveUser == nil || ctx.EffectiveUser.Id != config.OwnerID) &&
 		(ctx.CallbackQuery == nil || ctx.CallbackQuery.From.Id != config.OwnerID) {
+		return nil
+	}
+
+	if callbackData != "" && (ctx.CallbackQuery == nil || ctx.CallbackQuery.Message == nil) {
 		return nil
 	}
 
@@ -201,60 +357,20 @@ func announceHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	var query string
-	var args []any
-	switch broadcastType {
-	case "groups":
-		query = "SELECT id FROM chats WHERE language = ?;"
-		args = []any{lang}
-	case "users":
-		query = "SELECT id FROM users WHERE language = ?;"
-		args = []any{lang}
-	default:
-		query = "SELECT id FROM users WHERE language = ? UNION ALL SELECT id FROM chats WHERE language = ?;"
-		args = []any{lang, lang}
-	}
+	announceReset()
 
-	rows, err := database.DB.Query(query, args...)
-	if err != nil {
+	if ctx.CallbackQuery == nil || ctx.CallbackQuery.Message == nil {
 		return nil
 	}
 
-	var chatIDs []int64
-	for rows.Next() {
-		var chatID int64
-		if err := rows.Scan(&chatID); err != nil {
-			continue
-		}
-		chatIDs = append(chatIDs, chatID)
-	}
-	_ = rows.Close()
+	chat := ctx.CallbackQuery.Message.GetChat()
+	msgID := ctx.CallbackQuery.Message.GetMessageId()
 
-	var successCount, errorCount int
-	for _, chatID := range chatIDs {
-		if err := sendAnnounce(b, chatID, content); err != nil {
-			errorCount++
-			continue
-		}
-		successCount++
-	}
+	_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: "Sending…"})
+	editAnnounceMessage(b, chat.Id, msgID, announceSendingBlocks())
 
-	if ctx.CallbackQuery != nil && ctx.CallbackQuery.Message != nil {
-		chat := ctx.CallbackQuery.Message.GetChat()
-		msgID := ctx.CallbackQuery.Message.GetMessageId()
-		updateAnnounceMessage(b, chat.Id, msgID, []gotgbot.InputRichBlock{
-			utils.RichParagraph(
-				utils.RichBold("Messages sent successfully:"),
-				utils.RichText(fmt.Sprintf(" %d", successCount)),
-			),
-			utils.RichParagraph(
-				utils.RichBold("Messages unsent:"),
-				utils.RichText(fmt.Sprintf(" %d", errorCount)),
-			),
-		})
-	}
+	go announceBroadcast(b, chat.Id, msgID, content, lang, broadcastType)
 
-	announceReset()
 	return nil
 }
 
