@@ -125,32 +125,29 @@ func announceBlocks(text string, entities []gotgbot.MessageEntity) []gotgbot.Inp
 		pending = pending[:0]
 	}
 
-	for _, entity := range topLevelAnnounceEntities(normalized) {
+	for _, index := range announceTopIndexes(normalized) {
+		entity := normalized[index]
 		if entity.Offset > cursor {
 			pending = append(pending, announceRichTextNodes(units, cursor, entity.Offset, normalized)...)
 		}
 
 		entityEnd := entity.Offset + entity.Length
-		children := announceEntityChildren(normalized, entity)
+		inner := joinAnnounceRichText(announceRichTextNodes(units, entity.Offset, entityEnd, announceChildEntities(normalized, index)))
 
 		switch entity.Type {
 		case "blockquote":
 			flush()
-			inner := joinAnnounceRichText(announceRichTextNodes(units, entity.Offset, entityEnd, children))
 			blocks = append(blocks, gotgbot.InputRichBlockBlockQuotation{
 				Blocks: []gotgbot.InputRichBlock{gotgbot.InputRichBlockParagraph{Text: inner}},
 			})
 		case "expandable_blockquote":
 			flush()
-			inner := joinAnnounceRichText(announceRichTextNodes(units, entity.Offset, entityEnd, children))
 			blocks = append(blocks, gotgbot.InputRichBlockExpandableBlockQuotation{Text: inner})
 		case "pre":
 			flush()
-			inner := joinAnnounceRichText(announceRichTextNodes(units, entity.Offset, entityEnd, children))
 			blocks = append(blocks, gotgbot.InputRichBlockPreformatted{Text: inner, Language: entity.Language})
 		default:
-			inner := joinAnnounceRichText(announceRichTextNodes(units, entity.Offset, entityEnd, children))
-			pending = append(pending, wrapAnnounceEntity(entity, inner, utf16Slice(units, entity.Offset, entityEnd)))
+			pending = append(pending, announceWrapEntity(entity, inner))
 		}
 
 		cursor = entityEnd
@@ -202,43 +199,32 @@ func normalizeAnnounceEntities(entities []gotgbot.MessageEntity, total int64) []
 	return normalized
 }
 
-func topLevelAnnounceEntities(entities []gotgbot.MessageEntity) []gotgbot.MessageEntity {
-	tops := make([]gotgbot.MessageEntity, 0, len(entities))
+func announceTopIndexes(entities []gotgbot.MessageEntity) []int {
+	prev := int64(0)
+	tops := make([]int, 0, len(entities))
 
-	for i, entity := range entities {
-		contained := false
-		for j, other := range entities {
-			if i == j {
-				continue
-			}
-			if other.Offset > entity.Offset || other.Offset+other.Length < entity.Offset+entity.Length {
-				continue
-			}
-			if other.Offset == entity.Offset && other.Length == entity.Length && j > i {
-				continue
-			}
-			contained = true
-			break
+	for index, entity := range entities {
+		if entity.Offset < prev {
+			continue
 		}
-		if !contained {
-			tops = append(tops, entity)
-		}
+		tops = append(tops, index)
+		prev = entity.Offset + entity.Length
 	}
 
 	return tops
 }
 
-func announceEntityChildren(entities []gotgbot.MessageEntity, parent gotgbot.MessageEntity) []gotgbot.MessageEntity {
+func announceChildEntities(entities []gotgbot.MessageEntity, parentIndex int) []gotgbot.MessageEntity {
+	parent := entities[parentIndex]
+	end := parent.Offset + parent.Length
 	children := make([]gotgbot.MessageEntity, 0, len(entities))
-	parentStart := parent.Offset
-	parentEnd := parent.Offset + parent.Length
 
-	for _, entity := range entities {
-		if entity.Offset < parentStart || entity.Offset+entity.Length > parentEnd {
+	for index, entity := range entities {
+		if index == parentIndex || entity.Offset < parent.Offset {
 			continue
 		}
-		if entity.Offset == parent.Offset && entity.Length == parent.Length {
-			continue
+		if entity.Offset >= end {
+			break
 		}
 		children = append(children, entity)
 	}
@@ -257,14 +243,15 @@ func announceRichTextNodes(units []uint16, start, end int64, entities []gotgbot.
 	nodes := make([]gotgbot.RichText, 0, len(scoped)*2+1)
 	cursor := start
 
-	for _, entity := range topLevelAnnounceEntities(scoped) {
+	for _, index := range announceTopIndexes(scoped) {
+		entity := scoped[index]
 		if entity.Offset > cursor {
 			nodes = append(nodes, gotgbot.RichTextString(utf16Slice(units, cursor, entity.Offset)))
 		}
 
 		entityEnd := entity.Offset + entity.Length
-		inner := joinAnnounceRichText(announceRichTextNodes(units, entity.Offset, entityEnd, announceEntityChildren(scoped, entity)))
-		nodes = append(nodes, wrapAnnounceEntity(entity, inner, utf16Slice(units, entity.Offset, entityEnd)))
+		inner := joinAnnounceRichText(announceRichTextNodes(units, entity.Offset, entityEnd, announceChildEntities(scoped, index)))
+		nodes = append(nodes, announceWrapEntity(entity, inner))
 		cursor = entityEnd
 	}
 
@@ -275,7 +262,17 @@ func announceRichTextNodes(units []uint16, start, end int64, entities []gotgbot.
 	return nodes
 }
 
-func wrapAnnounceEntity(entity gotgbot.MessageEntity, content gotgbot.RichText, rawText string) gotgbot.RichText {
+func announceWrapEntity(entity gotgbot.MessageEntity, content gotgbot.RichText) gotgbot.RichText {
+	if _, isCustomEmoji := content.(gotgbot.RichTextCustomEmoji); isCustomEmoji {
+		return content
+	}
+
+	return wrapAnnounceEntity(entity, content)
+}
+
+func wrapAnnounceEntity(entity gotgbot.MessageEntity, content gotgbot.RichText) gotgbot.RichText {
+	plain := gotgbot.RichTextContent(content)
+
 	switch entity.Type {
 	case "bold":
 		return gotgbot.RichTextBold{Text: content}
@@ -294,6 +291,24 @@ func wrapAnnounceEntity(entity gotgbot.MessageEntity, content gotgbot.RichText, 
 			return content
 		}
 		return gotgbot.RichTextUrl{Text: content, Url: entity.Url}
+	case "url":
+		return gotgbot.RichTextUrl{Text: content, Url: plain}
+	case "mention":
+		return gotgbot.RichTextMention{Text: content, Username: strings.TrimPrefix(plain, "@")}
+	case "hashtag":
+		return gotgbot.RichTextHashtag{Text: content, Hashtag: strings.TrimPrefix(plain, "#")}
+	case "cashtag":
+		return gotgbot.RichTextCashtag{Text: content, Cashtag: strings.TrimPrefix(plain, "$")}
+	case "bot_command":
+		return gotgbot.RichTextBotCommand{Text: content, BotCommand: strings.TrimPrefix(plain, "/")}
+	case "email":
+		return gotgbot.RichTextEmailAddress{Text: content, EmailAddress: plain}
+	case "phone_number":
+		return gotgbot.RichTextPhoneNumber{Text: content, PhoneNumber: plain}
+	case "bank_card_number":
+		return gotgbot.RichTextBankCardNumber{Text: content, BankCardNumber: plain}
+	case "ton_address":
+		return gotgbot.RichTextTonAddress{Text: content, Address: plain}
 	case "text_mention":
 		if entity.User == nil {
 			return content
@@ -301,9 +316,9 @@ func wrapAnnounceEntity(entity gotgbot.MessageEntity, content gotgbot.RichText, 
 		return gotgbot.RichTextTextMention{Text: content, User: *entity.User}
 	case "custom_emoji":
 		if entity.CustomEmojiId == "" {
-			return gotgbot.RichTextString(rawText)
+			return content
 		}
-		return gotgbot.RichTextCustomEmoji{CustomEmojiId: entity.CustomEmojiId, AlternativeText: rawText}
+		return gotgbot.RichTextCustomEmoji{CustomEmojiId: entity.CustomEmojiId, AlternativeText: plain}
 	case "date_time":
 		return gotgbot.RichTextDateTime{Text: content, UnixTime: entity.UnixTime, DateTimeFormat: entity.DateTimeFormat}
 	default:
