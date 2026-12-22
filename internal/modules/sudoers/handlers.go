@@ -2,6 +2,8 @@
 package sudoers
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,6 +30,21 @@ const (
 	announceDefaultFloodWait = 5 * time.Second
 	announceMaxFloodWait     = 60 * time.Second
 )
+
+type announceFailure struct {
+	ChatID int64  `json:"chat_id"`
+	Stage  string `json:"stage"`
+	Error  string `json:"error"`
+}
+
+type announceFailureReport struct {
+	GeneratedAt   string            `json:"generated_at"`
+	Language      string            `json:"language"`
+	BroadcastType string            `json:"broadcast_type"`
+	Sent          int               `json:"sent"`
+	Unsent        int               `json:"unsent"`
+	Failures      []announceFailure `json:"failures"`
+}
 
 var announceState struct {
 	mu            sync.Mutex
@@ -184,39 +201,50 @@ func announceFloodWait(err error) (time.Duration, bool) {
 	return announceDefaultFloodWait, true
 }
 
-func sendAnnounce(b *gotgbot.Bot, chatID int64, content announceContent) error {
+func sendAnnounce(b *gotgbot.Bot, chatID int64, content announceContent) (string, error) {
+	var lastStage string
 	var lastErr error
+
 	for attempt := 0; attempt < announceFloodRetries; attempt++ {
-		err := sendAnnounceOnce(b, chatID, content)
+		stage, err := sendAnnounceOnce(b, chatID, content)
 		if err == nil {
-			return nil
+			return "", nil
 		}
 
-		lastErr = err
+		lastStage, lastErr = stage, err
 		wait, isFloodWait := announceFloodWait(err)
 		if !isFloodWait {
-			return err
+			return stage, err
 		}
 
 		time.Sleep(wait)
 	}
 
-	return lastErr
+	return lastStage, lastErr
 }
 
-func sendAnnounceOnce(b *gotgbot.Bot, chatID int64, content announceContent) error {
+func sendAnnounceOnce(b *gotgbot.Bot, chatID int64, content announceContent) (string, error) {
 	if len(content.blocks) > 0 {
 		_, err := b.SendRichMessage(chatID, gotgbot.InputRichMessage{Blocks: content.blocks}, &gotgbot.SendRichMessageOpts{})
 		if err == nil {
-			return nil
+			return "", nil
 		}
 		if _, isFloodWait := announceFloodWait(err); isFloodWait {
-			return err
+			return "rich", err
 		}
+
+		_, classicErr := b.SendMessage(chatID, content.text, &gotgbot.SendMessageOpts{Entities: content.entities})
+		if classicErr == nil {
+			return "", nil
+		}
+		return "classic", fmt.Errorf("rich: %v | classic: %w", err, classicErr)
 	}
 
 	_, err := b.SendMessage(chatID, content.text, &gotgbot.SendMessageOpts{Entities: content.entities})
-	return err
+	if err == nil {
+		return "", nil
+	}
+	return "classic", err
 }
 
 func announceRecipients(lang, broadcastType string) ([]int64, error) {
@@ -264,11 +292,14 @@ func announceBroadcast(b *gotgbot.Bot, chatID, messageID int64, content announce
 	}
 
 	var successCount, errorCount int
+	failures := make([]announceFailure, 0, 32)
 	lastProgress := time.Now()
 
 	for index, target := range chatIDs {
-		if err := sendAnnounce(b, target, content); err != nil {
+		stage, err := sendAnnounce(b, target, content)
+		if err != nil {
 			errorCount++
+			failures = append(failures, announceFailure{ChatID: target, Stage: stage, Error: err.Error()})
 		} else {
 			successCount++
 		}
@@ -281,6 +312,37 @@ func announceBroadcast(b *gotgbot.Bot, chatID, messageID int64, content announce
 
 	slog.Info("Announce broadcast finished", "Lang", lang, "Type", broadcastType, "Sent", successCount, "Unsent", errorCount)
 	editAnnounceMessage(b, chatID, messageID, announceReportBlocks(successCount, errorCount))
+
+	if len(failures) > 0 {
+		sendAnnounceFailureReport(b, failures, successCount, errorCount, lang, broadcastType)
+	}
+}
+
+func sendAnnounceFailureReport(b *gotgbot.Bot, failures []announceFailure, successCount, errorCount int, lang, broadcastType string) {
+	report := announceFailureReport{
+		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		Language:      lang,
+		BroadcastType: broadcastType,
+		Sent:          successCount,
+		Unsent:        errorCount,
+		Failures:      failures,
+	}
+
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		slog.Error("Couldn't encode announce failure report", "Error", err.Error())
+		return
+	}
+
+	filename := fmt.Sprintf("announce-errors-%s.json", time.Now().UTC().Format("20060102-150405"))
+	caption := fmt.Sprintf("<b>Announce:</b> %d sent, %d unsent", successCount, errorCount)
+
+	if _, err := b.SendDocument(config.OwnerID, gotgbot.InputFileByReader(filename, bytes.NewReader(data)), &gotgbot.SendDocumentOpts{
+		Caption:   caption,
+		ParseMode: gotgbot.ParseModeHTML,
+	}); err != nil {
+		slog.Error("Couldn't send announce failure report", "Error", err.Error())
+	}
 }
 
 func announceHandler(b *gotgbot.Bot, ctx *ext.Context) error {
