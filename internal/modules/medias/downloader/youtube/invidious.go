@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,6 +73,7 @@ type invidiousPayload struct {
 	LengthSeconds   any              `json:"lengthSeconds"`
 	AdaptiveFormats []map[string]any `json:"adaptiveFormats"`
 	FormatStreams   []map[string]any `json:"formatStreams"`
+	VideoThumbnails []map[string]any `json:"videoThumbnails"`
 	Error           string           `json:"error"`
 }
 
@@ -198,8 +200,40 @@ func buildInvidiousVideo(videoID string, payload invidiousPayload) (*youtubedl.V
 		return nil, errors.New("Invidious response has no playable formats")
 	}
 
+	video.Thumbnails = invidiousThumbnails(videoID, payload.VideoThumbnails)
 	video.Formats = formats
 	return video, nil
+}
+
+func invidiousThumbnails(videoID string, raw []map[string]any) []youtubedl.Thumbnail {
+	thumbnails := make([]youtubedl.Thumbnail, 0, len(raw)+1)
+
+	for _, item := range raw {
+		thumbnailURL := invidiousString(item["url"])
+		if thumbnailURL == "" {
+			continue
+		}
+
+		thumbnails = append(thumbnails, youtubedl.Thumbnail{
+			URL:    thumbnailURL,
+			Width:  uint(invidiousInt(item["width"])),
+			Height: uint(invidiousInt(item["height"])),
+		})
+	}
+
+	if len(thumbnails) == 0 {
+		thumbnails = append(thumbnails, youtubedl.Thumbnail{
+			URL:    fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg", videoID),
+			Width:  480,
+			Height: 360,
+		})
+	}
+
+	sort.SliceStable(thumbnails, func(i, j int) bool {
+		return thumbnails[i].Width*thumbnails[i].Height < thumbnails[j].Width*thumbnails[j].Height
+	})
+
+	return thumbnails
 }
 
 func invidiousFormat(raw map[string]any) (youtubedl.Format, bool) {
