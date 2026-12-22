@@ -23,19 +23,29 @@ import (
 )
 
 const (
-	invidiousAPITimeout       = 20 * time.Second
-	invidiousInstanceCooldown = 5 * time.Minute
-	invidiousListTTL          = 30 * time.Minute
-	invidiousListURL          = "https://api.invidious.io/instances.json"
-	invidiousChunkSize        = 2 << 20
-	invidiousMaxWorkers       = 8
-	invidiousChunkRetries     = 3
-	invidiousChunkRetryDelay  = 500 * time.Millisecond
-	invidiousFetchAttempts    = 2
-	invidiousRetryDelay       = 2 * time.Second
+	invidiousAPITimeout        = 20 * time.Second
+	invidiousInstanceCooldown  = 5 * time.Minute
+	invidiousPermanentCooldown = 1 * time.Hour
+	invidiousMaxCooldown       = 24 * time.Hour
+	invidiousListTTL           = 30 * time.Minute
+	invidiousListURL           = "https://api.invidious.io/instances.json"
+	invidiousChunkSize         = 2 << 20
+	invidiousMaxWorkers        = 8
+	invidiousChunkRetries      = 3
+	invidiousChunkRetryDelay   = 500 * time.Millisecond
+	invidiousFetchAttempts     = 2
+	invidiousRetryDelay        = 2 * time.Second
 )
 
 var errInvidiousRangeUnsupported = errors.New("Invidious stream does not support range requests")
+
+type invidiousStatusError struct {
+	status int
+}
+
+func (e invidiousStatusError) Error() string {
+	return fmt.Sprintf("unexpected status %d", e.status)
+}
 
 var invidiousSeedInstances = []string{
 	"https://yt.chocolatemoo53.com",
@@ -49,6 +59,7 @@ var (
 	invidiousInstances    []string
 	invidiousInstancesExp time.Time
 	invidiousFailedUntil  = make(map[string]time.Time)
+	invidiousStrikes      = make(map[string]int)
 	invidiousRouteCounter uint64
 	invidiousLastGood     string
 
@@ -107,12 +118,13 @@ func fetchInvidiousVideo(videoID string) (*youtubedl.Video, string, error) {
 		for _, instance := range orderedInvidiousInstances() {
 			video, err := fetchInvidiousVideoFromInstance(instance, videoID)
 			if err != nil {
-				markInvidiousInstanceFailed(instance)
+				markInvidiousInstanceFailed(instance, err)
 				lastErr = err
 				slog.Info("Invidious instance failed", "Instance", instance, "VideoID", videoID, "Attempt", attempt, "Error", err.Error())
 				continue
 			}
 
+			markInvidiousInstanceSucceeded(instance)
 			setInvidiousLastGood(instance)
 			return video, instance, nil
 		}
@@ -159,10 +171,20 @@ func invidiousGet(targetURL string) (*http.Response, error) {
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		response.Body.Close()
-		return nil, fmt.Errorf("unexpected status %d", response.StatusCode)
+		return nil, invidiousStatusError{status: response.StatusCode}
 	}
 
 	return response, nil
+}
+
+func invidiousPermanentFailure(err error) bool {
+	var statusErr invidiousStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.status == http.StatusUnauthorized || statusErr.status == http.StatusForbidden
+	}
+
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "credentials_required") || strings.Contains(message, "disabled by the administrator")
 }
 
 func buildInvidiousVideo(videoID string, payload invidiousPayload) (*youtubedl.Video, error) {
@@ -464,9 +486,31 @@ func isInvidiousInstanceInCooldown(instance string) bool {
 	return true
 }
 
-func markInvidiousInstanceFailed(instance string) {
+func markInvidiousInstanceFailed(instance string, err error) {
 	invidiousMu.Lock()
-	invidiousFailedUntil[instance] = time.Now().Add(invidiousInstanceCooldown)
+	defer invidiousMu.Unlock()
+
+	if !invidiousPermanentFailure(err) {
+		invidiousFailedUntil[instance] = time.Now().Add(invidiousInstanceCooldown)
+		return
+	}
+
+	invidiousStrikes[instance]++
+	cooldown := invidiousPermanentCooldown
+	for strike := 1; strike < invidiousStrikes[instance] && cooldown < invidiousMaxCooldown; strike++ {
+		cooldown *= 2
+	}
+	if cooldown > invidiousMaxCooldown {
+		cooldown = invidiousMaxCooldown
+	}
+
+	invidiousFailedUntil[instance] = time.Now().Add(cooldown)
+}
+
+func markInvidiousInstanceSucceeded(instance string) {
+	invidiousMu.Lock()
+	delete(invidiousStrikes, instance)
+	delete(invidiousFailedUntil, instance)
 	invidiousMu.Unlock()
 }
 
