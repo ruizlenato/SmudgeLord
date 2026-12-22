@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +31,8 @@ const (
 	invidiousMaxWorkers       = 8
 	invidiousChunkRetries     = 3
 	invidiousChunkRetryDelay  = 500 * time.Millisecond
+	invidiousFetchAttempts    = 2
+	invidiousRetryDelay       = 2 * time.Second
 )
 
 var errInvidiousRangeUnsupported = errors.New("Invidious stream does not support range requests")
@@ -47,6 +50,7 @@ var (
 	invidiousInstancesExp time.Time
 	invidiousFailedUntil  = make(map[string]time.Time)
 	invidiousRouteCounter uint64
+	invidiousLastGood     string
 
 	invidiousHTTPClient = &http.Client{
 		Timeout: invidiousAPITimeout,
@@ -94,15 +98,24 @@ func fetchInvidiousVideoByURL(videoURL string) (*youtubedl.Video, error) {
 
 func fetchInvidiousVideo(videoID string) (*youtubedl.Video, string, error) {
 	var lastErr error
-	for _, instance := range orderedInvidiousInstances() {
-		video, err := fetchInvidiousVideoFromInstance(instance, videoID)
-		if err != nil {
-			markInvidiousInstanceFailed(instance)
-			lastErr = err
-			slog.Info("Invidious instance failed", "Instance", instance, "VideoID", videoID, "Error", err.Error())
-			continue
+
+	for attempt := 1; attempt <= invidiousFetchAttempts; attempt++ {
+		if attempt > 1 {
+			time.Sleep(invidiousRetryDelay)
 		}
-		return video, instance, nil
+
+		for _, instance := range orderedInvidiousInstances() {
+			video, err := fetchInvidiousVideoFromInstance(instance, videoID)
+			if err != nil {
+				markInvidiousInstanceFailed(instance)
+				lastErr = err
+				slog.Info("Invidious instance failed", "Instance", instance, "VideoID", videoID, "Attempt", attempt, "Error", err.Error())
+				continue
+			}
+
+			setInvidiousLastGood(instance)
+			return video, instance, nil
+		}
 	}
 
 	if lastErr == nil {
@@ -396,12 +409,24 @@ func orderedInvidiousInstances() []string {
 		return nil
 	}
 
+	lastGood := getInvidiousLastGood()
 	start := int(atomic.AddUint64(&invidiousRouteCounter, 1)-1) % len(list)
 	ordered := make([]string, 0, len(list))
 	cooledDown := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
+
+	if lastGood != "" && slices.Contains(list, lastGood) && !isInvidiousInstanceInCooldown(lastGood) {
+		ordered = append(ordered, lastGood)
+		seen[lastGood] = true
+	}
 
 	for i := 0; i < len(list); i++ {
 		instance := list[(start+i)%len(list)]
+		if seen[instance] {
+			continue
+		}
+		seen[instance] = true
+
 		if isInvidiousInstanceInCooldown(instance) {
 			cooledDown = append(cooledDown, instance)
 			continue
@@ -410,6 +435,18 @@ func orderedInvidiousInstances() []string {
 	}
 
 	return append(ordered, cooledDown...)
+}
+
+func getInvidiousLastGood() string {
+	invidiousMu.Lock()
+	defer invidiousMu.Unlock()
+	return invidiousLastGood
+}
+
+func setInvidiousLastGood(instance string) {
+	invidiousMu.Lock()
+	invidiousLastGood = instance
+	invidiousMu.Unlock()
 }
 
 func isInvidiousInstanceInCooldown(instance string) bool {
