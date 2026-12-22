@@ -36,6 +36,8 @@ var (
 	convOnce       sync.Once
 )
 
+var errNoStickerSetName = errors.New("no available pack names found")
+
 const (
 	maxVideoStickerBytes = 256 * 1024
 	defaultStickerEmoji  = "😸"
@@ -284,8 +286,12 @@ func newPackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if packEmoji == "" || strings.EqualFold(packEmoji, "skip") || strings.EqualFold(packEmoji, "pular") || strings.EqualFold(packEmoji, i18n("stickers-newpack-skip-button")) {
 		packEmoji = defaultStickerEmoji
 	}
-	packName, err := generateUniqueStickerSetName(b, ctx.EffectiveUser.Id, count)
+	packName, err := generateUniqueStickerSetName(b, ctx.EffectiveUser.Id)
 	if err != nil {
+		if errors.Is(err, errNoStickerSetName) {
+			_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("sticker-max-packs-reached", map[string]any{"maxPacks": maxPacks}), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
+			return nil
+		}
 		sendKangErrorMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, ctx.EffectiveUser.Id, i18n, "Couldn't generate sticker set name", err)
 		return nil
 	}
@@ -1034,8 +1040,12 @@ func createNewPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	packName, err := generateUniqueStickerSetName(b, userID, count)
+	packName, err := generateUniqueStickerSetName(b, userID)
 	if err != nil {
+		if errors.Is(err, errNoStickerSetName) {
+			_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n("sticker-max-packs-reached", map[string]any{"maxPacks": maxPacks}), ShowAlert: true})
+			return nil
+		}
 		answerKangErrorCallback(b, ctx.CallbackQuery.Id, userID, i18n, "Couldn't find available sticker set name", err)
 		return nil
 	}
@@ -1261,7 +1271,7 @@ func generateStickerSetName(b *gotgbot.Bot, userID int64, packNum int) (string, 
 	return shortNamePrefix + shortNameSuffix, nil
 }
 
-func generateUniqueStickerSetName(b *gotgbot.Bot, userID int64, startCount int) (string, error) {
+func generateUniqueStickerSetName(b *gotgbot.Bot, userID int64) (string, error) {
 	botInfo := b.User
 	if botInfo.Username == "" {
 		if info, err := b.GetMe(nil); err == nil {
@@ -1269,7 +1279,7 @@ func generateUniqueStickerSetName(b *gotgbot.Bot, userID int64, startCount int) 
 		}
 	}
 
-	for i := startCount; i <= maxPacks; i++ {
+	for i := 0; i <= maxPacks; i++ {
 		packName := fmt.Sprintf("a_%d_%d_by_%s", i, userID, botInfo.Username)
 
 		existsInDB, _ := packExists(userID, packName)
@@ -1293,7 +1303,7 @@ func generateUniqueStickerSetName(b *gotgbot.Bot, userID int64, startCount int) 
 		}
 	}
 
-	return "", fmt.Errorf("no available pack names found")
+	return "", errNoStickerSetName
 }
 
 func syncUserPacks(b *gotgbot.Bot, userID int64) map[string]*gotgbot.StickerSet {
