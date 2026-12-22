@@ -1461,11 +1461,7 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		action = chatActionUploadVideo
 	}
 	_, _ = b.SendChatActionWithContext(context.Background(), chat.Id, action, nil)
-	thumbURL := fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg", video.ID)
-	if len(video.Thumbnails) > 0 {
-		thumbURL = strings.Replace(video.Thumbnails[len(video.Thumbnails)-1].URL, "sddefault", "maxresdefault", 1)
-	}
-	thumbnailBytes, _ := downloader.FetchBytesFromURL(thumbURL)
+	thumbnailBytes, _ := downloader.FetchBytesFromURL(youtube.ThumbnailURL(video))
 	caption := fmt.Sprintf("<b>%s:</b> %s", video.Author, video.Title)
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-%s_%s", video.Author, video.Title))
 	var sent *gotgbot.Message

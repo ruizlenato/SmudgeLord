@@ -582,6 +582,35 @@ func GetBestQualityVideoStream(formats []youtubedl.Format) *youtubedl.Format {
 	return &bestFormat
 }
 
+func ThumbnailURL(video *youtubedl.Video) string {
+	if video == nil {
+		return ""
+	}
+
+	bestURL := ""
+	bestArea := uint(0)
+
+	for _, thumbnail := range video.Thumbnails {
+		if thumbnail.URL == "" || thumbnail.Width == 0 || thumbnail.Height == 0 {
+			continue
+		}
+		if thumbnail.Width > 320 || thumbnail.Height > 320 {
+			continue
+		}
+
+		if area := thumbnail.Width * thumbnail.Height; area > bestArea {
+			bestArea = area
+			bestURL = thumbnail.URL
+		}
+	}
+
+	if bestURL == "" {
+		return fmt.Sprintf("https://i.ytimg.com/vi/%s/mqdefault.jpg", video.ID)
+	}
+
+	return bestURL
+}
+
 func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 	videoID, idErr := youtubedl.ExtractVideoID(videoURL)
 	if idErr == nil {
