@@ -63,6 +63,7 @@ type globalRateLimiter struct {
 var (
 	globalLimiter       = &globalRateLimiter{}
 	floodWaitRetryRegex = regexp.MustCompile(`retry after (\d+)`)
+	sleepFunc           = time.Sleep
 )
 
 func waitForGlobalSlot() {
@@ -472,6 +473,9 @@ func isTransientNetworkError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
 	errMsg := strings.ToLower(err.Error())
 	transientPatterns := []string{
 		"eof",
@@ -481,6 +485,10 @@ func isTransientNetworkError(err error) bool {
 		"deadline exceeded",
 		"connection refused",
 		"unexpected eof",
+		"use of closed network connection",
+		"bad gateway",
+		"service unavailable",
+		"gateway timeout",
 	}
 	for _, pattern := range transientPatterns {
 		if strings.Contains(errMsg, pattern) {
@@ -488,6 +496,72 @@ func isTransientNetworkError(err error) bool {
 		}
 	}
 	return false
+}
+
+func rewindInputFile(file gotgbot.InputFileOrString) bool {
+	if file == nil {
+		return true
+	}
+	fr, ok := file.(*gotgbot.FileReader)
+	if !ok || fr == nil || fr.Data == nil {
+		return true
+	}
+	seeker, ok := fr.Data.(io.Seeker)
+	if !ok {
+		return false
+	}
+	_, err := seeker.Seek(0, io.SeekStart)
+	return err == nil
+}
+
+func rewindMedia(media gotgbot.InputMedia) bool {
+	switch v := media.(type) {
+	case *gotgbot.InputMediaPhoto:
+		if v == nil {
+			return true
+		}
+		return rewindInputFile(v.Media)
+	case *gotgbot.InputMediaVideo:
+		if v == nil {
+			return true
+		}
+		mediaOK := rewindInputFile(v.Media)
+		thumbOK := rewindInputFile(v.Thumbnail)
+		return mediaOK && thumbOK
+	case *gotgbot.InputMediaAnimation:
+		if v == nil {
+			return true
+		}
+		mediaOK := rewindInputFile(v.Media)
+		thumbOK := rewindInputFile(v.Thumbnail)
+		return mediaOK && thumbOK
+	case *gotgbot.InputMediaDocument:
+		if v == nil {
+			return true
+		}
+		mediaOK := rewindInputFile(v.Media)
+		thumbOK := rewindInputFile(v.Thumbnail)
+		return mediaOK && thumbOK
+	case *gotgbot.InputMediaAudio:
+		if v == nil {
+			return true
+		}
+		mediaOK := rewindInputFile(v.Media)
+		thumbOK := rewindInputFile(v.Thumbnail)
+		return mediaOK && thumbOK
+	default:
+		return true
+	}
+}
+
+func rewindMediaBatch(medias []gotgbot.InputMedia) bool {
+	ok := true
+	for _, m := range medias {
+		if !rewindMedia(m) {
+			ok = false
+		}
+	}
+	return ok
 }
 
 func isImageProcessFailedError(err error) bool {
@@ -1013,6 +1087,8 @@ func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.Post
 			batch.Caption = ""
 		}
 
+		rewindMediaBatch(batch.Medias)
+
 		var sent []gotgbot.Message
 		var err error
 		cachedBatch := isCachedMediaBatch(batch.Medias)
@@ -1021,25 +1097,37 @@ func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.Post
 			if err == nil {
 				break
 			}
+			if len(sent) > 0 {
+				break
+			}
 			if retryAfter, isFlood := parseFloodWaitError(err); isFlood {
 				handleFloodWait(ctx.EffectiveMessage.Chat.Id, retryAfter)
-				continue
+				if attempt < maxSendRetries && rewindMediaBatch(batch.Medias) {
+					continue
+				}
+				break
 			}
 			if isTransientNetworkError(err) && attempt < maxSendRetries {
+				if !rewindMediaBatch(batch.Medias) {
+					break
+				}
 				backoff := time.Duration(1<<attempt) * time.Second
-				slog.Warn("Transient network error, retrying",
+				slog.Info("Transient network error, retrying",
 					"postUrl", url, "error", err, "attempt", attempt+1, "backoff", backoff)
-				time.Sleep(backoff)
+				sleepFunc(backoff)
 				continue
 			}
 			if isImageProcessFailedError(err) && attempt < maxSendRetries {
-				backoff := time.Duration(1<<attempt) * time.Second
-				slog.Warn("Telegram failed to process image, re-encoding photos and retrying",
-					"postUrl", url, "error", err, "attempt", attempt+1, "backoff", backoff)
 				for _, m := range batch.Medias {
 					rewriteMediaPhoto(m)
 				}
-				time.Sleep(backoff)
+				if !rewindMediaBatch(batch.Medias) {
+					break
+				}
+				backoff := time.Duration(1<<attempt) * time.Second
+				slog.Info("Telegram failed to process image, re-encoding photos and retrying",
+					"postUrl", url, "error", err, "attempt", attempt+1, "backoff", backoff)
+				sleepFunc(backoff)
 				continue
 			}
 			break
