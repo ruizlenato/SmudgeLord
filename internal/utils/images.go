@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	_ "image/gif"
 	"image/jpeg"
 	"image/png"
 	"math"
@@ -84,15 +85,18 @@ func processThumbnailImage(img image.Image) ([]byte, error) {
 
 	originalWidth := img.Bounds().Dx()
 	originalHeight := img.Bounds().Dy()
+	if originalWidth <= 0 || originalHeight <= 0 {
+		return nil, fmt.Errorf("invalid image dimensions: %dx%d", originalWidth, originalHeight)
+	}
 	if originalWidth > 320 || originalHeight > 320 {
 		aspectRatio := float64(originalWidth) / float64(originalHeight)
 		var newWidth, newHeight int
 		if originalWidth > originalHeight {
 			newWidth = 320
-			newHeight = int(float64(newWidth) / aspectRatio)
+			newHeight = max(1, int(float64(newWidth)/aspectRatio))
 		} else {
 			newHeight = 320
-			newWidth = int(float64(newHeight) * aspectRatio)
+			newWidth = max(1, int(float64(newHeight)*aspectRatio))
 		}
 		img = transform.Resize(img, newWidth, newHeight, transform.Linear)
 	}
