@@ -1447,6 +1447,28 @@ func normalizeStickerFilename(filename, stickerAction, ext string) string {
 	return filename
 }
 
+func runVideoStickerFFmpeg(inputPath, outputPath, fps, bitrate, inputBSF string) (string, error) {
+	args := []string{"-loglevel", "error"}
+	if inputBSF != "" {
+		args = append(args, "-bsf:v", inputBSF)
+	}
+	args = append(args,
+		"-i", inputPath,
+		"-t", "00:00:03",
+		"-vf", fmt.Sprintf("fps=%s,scale='if(gte(iw,ih),512,-2)':'if(gt(ih,iw),512,-2)'", fps),
+		"-c:v", "vp9",
+		"-b:v", bitrate,
+		"-preset", "ultrafast",
+		"-y", "-an", "-f", "webm", outputPath,
+	)
+
+	cmd := exec.Command("ffmpeg", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return strings.TrimSpace(stderr.String()), err
+}
+
 func convertVideo(input []byte) ([]byte, error) {
 	inputFile, err := os.CreateTemp("", "Smudgeinput_*.mp4")
 	if err != nil {
@@ -1471,18 +1493,28 @@ func convertVideo(input []byte) ([]byte, error) {
 		{fps: "10", bitrate: "120k"},
 	}
 
+	colorSpaceBSFs := []string{
+		"h264_metadata=colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2",
+		"hevc_metadata=colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2",
+	}
+
+	var inputBSF string
 	var lastOutput []byte
 	for _, profile := range profiles {
-		cmd := exec.Command(
-			"ffmpeg", "-loglevel", "quiet", "-i", inputFile.Name(),
-			"-t", "00:00:03",
-			"-vf", fmt.Sprintf("fps=%s,scale='if(gte(iw,ih),512,-2)':'if(gt(ih,iw),512,-2)'", profile.fps),
-			"-c:v", "vp9",
-			"-b:v", profile.bitrate,
-			"-preset", "ultrafast",
-			"-y", "-an", "-f", "webm", tempOutput,
-		)
-		if err = cmd.Run(); err != nil {
+		stderr, err := runVideoStickerFFmpeg(inputFile.Name(), tempOutput, profile.fps, profile.bitrate, inputBSF)
+		if err != nil && inputBSF == "" && strings.Contains(strings.ToLower(stderr), "invalid color space") {
+			for _, bsf := range colorSpaceBSFs {
+				if _, retryErr := runVideoStickerFFmpeg(inputFile.Name(), tempOutput, profile.fps, profile.bitrate, bsf); retryErr == nil {
+					inputBSF = bsf
+					stderr, err = "", nil
+					break
+				}
+			}
+		}
+		if err != nil {
+			if stderr != "" {
+				return nil, fmt.Errorf("%w: %s", err, stderr)
+			}
 			return nil, err
 		}
 
