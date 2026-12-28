@@ -361,7 +361,7 @@ kang-error-alert-with-id = An error occurred while processing the sticker. Error
 get-sticker-no-reply-provided = You need to use this command by replying to an <b>static (image) or video sticker</b>.
 get-sticker-animated-not-supported =
     <b>Animated stickers are not supported.</b>
-    You can only convert static stickers to <code>.png</code> files or animated stickers to <code>.gif</code> files.
+    You can only convert static stickers to <code>.png</code> files or video stickers to <code>.gif</code> files.
 sticker-invalid-media-type = The file you replied to is not valid. You need to reply to an <i><b>sticker</b></i>, <i><b>video</b></i> or <i><b>photo</b></i>.
 sticker-stoled =
     Sticker <b>successfully</b> stolen.
@@ -380,7 +380,7 @@ stickers-help =
     <b>/switch:</b> Changes your default sticker pack.
     <b>/delpack:</b> Deletes one of your sticker packs.
 
-    <b>/getsticker:</b> Reply to a sticker to be able to send it as a <i>.png</i> or <i>.gif</i> file. <b>Only works with <i>static or animated</i> stickers.</b>
+    <b>/getsticker:</b> Reply to a sticker to be able to send it as a <i>.png</i> or <i>.gif</i> file. <b>Only works with <i>static or video</i> stickers.</b>
 sticker-max-packs-reached = You have reached the maximum number of sticker packs (<b>{ $maxPacks }</b>). Delete a pack before creating a new one.
 sticker-creating-pack = <code>Creating new sticker pack...</code>
 sticker-pack-created =
