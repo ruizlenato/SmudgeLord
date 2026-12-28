@@ -564,44 +564,54 @@ func rewindMediaBatch(medias []gotgbot.InputMedia) bool {
 	return ok
 }
 
-func isImageProcessFailedError(err error) bool {
-	if err == nil {
-		return false
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "image_process_failed")
-}
+var failedAlbumItem = regexp.MustCompile(`failed to send message #(\d+)`)
 
-func rewriteMediaPhoto(media gotgbot.InputMedia) bool {
+func normalizeMediaPhoto(media gotgbot.InputMedia, force bool) bool {
 	photo, ok := media.(*gotgbot.InputMediaPhoto)
-	if !ok {
+	if !ok || photo == nil {
 		return false
 	}
 
 	fileReader, ok := photo.Media.(*gotgbot.FileReader)
-	if !ok || fileReader.Data == nil {
+	if !ok || fileReader == nil {
+		return false
+	}
+	reader, ok := fileReader.Data.(io.ReadSeeker)
+	if !ok {
 		return false
 	}
 
-	if seeker, ok := fileReader.Data.(io.Seeker); ok {
-		_, _ = seeker.Seek(0, io.SeekStart)
-	}
-	data, err := io.ReadAll(fileReader.Data)
-	if err != nil || len(data) == 0 {
-		return false
-	}
-
-	reencoded, err := utils.ReencodeImage(data)
+	data, err := utils.NormalizeTelegramPhoto(reader, force)
 	if err != nil {
+		slog.Info("Couldn't normalize photo for Telegram", "error", err)
 		return false
 	}
-
-	filename := fileReader.Name
-	if filename == "" {
-		filename = "photo.jpg"
+	if len(data) == 0 {
+		return false
 	}
-
-	photo.Media = gotgbot.InputFileByReader(filename, bytes.NewReader(reencoded))
+	photo.Media = downloader.InputFileFromBytes("photo.jpg", data)
 	return true
+}
+
+func repairRejectedPhotos(medias []gotgbot.InputMedia, err error) bool {
+	message := strings.ToLower(err.Error())
+	if !strings.Contains(message, "image_process_failed") && !strings.Contains(message, "photo_invalid_dimensions") &&
+		!strings.Contains(message, "too big for a photo") && !strings.Contains(message, "photo_too_big") {
+		return false
+	}
+	if match := failedAlbumItem.FindStringSubmatch(message); match != nil {
+		index, _ := strconv.Atoi(match[1])
+		if index > 0 && index <= len(medias) {
+			return normalizeMediaPhoto(medias[index-1], true)
+		}
+	}
+	changed := false
+	for _, media := range medias {
+		if normalizeMediaPhoto(media, true) {
+			changed = true
+		}
+	}
+	return changed
 }
 
 func prepareCaption(postInfo *downloader.PostInfo, url string, i18n func(string, ...map[string]any) string) bool {
@@ -1082,7 +1092,15 @@ func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.Post
 	for i := 0; i < len(postInfo.Medias); i += 10 {
 		end := min(i+10, len(postInfo.Medias))
 		batch := postInfo
-		batch.Medias = postInfo.Medias[i:end]
+		batch.Medias = make([]gotgbot.InputMedia, end-i)
+		for j, media := range postInfo.Medias[i:end] {
+			if photo, ok := media.(*gotgbot.InputMediaPhoto); ok && photo != nil {
+				local := *photo
+				normalizeMediaPhoto(&local, false)
+				media = &local
+			}
+			batch.Medias[j] = media
+		}
 		if i > 0 {
 			batch.Caption = ""
 		}
@@ -1092,6 +1110,7 @@ func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.Post
 		var sent []gotgbot.Message
 		var err error
 		cachedBatch := isCachedMediaBatch(batch.Medias)
+		repairedPhotos := false
 		for attempt := 0; attempt <= maxSendRetries; attempt++ {
 			sent, err = sendMediaAndHandleCaption(b, ctx, batch, url, i18n, attempt == 0 && !cachedBatch)
 			if err == nil {
@@ -1117,17 +1136,12 @@ func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.Post
 				sleepFunc(backoff)
 				continue
 			}
-			if isImageProcessFailedError(err) && attempt < maxSendRetries {
-				for _, m := range batch.Medias {
-					rewriteMediaPhoto(m)
-				}
+			if !repairedPhotos && attempt < maxSendRetries && repairRejectedPhotos(batch.Medias, err) {
+				repairedPhotos = true
 				if !rewindMediaBatch(batch.Medias) {
 					break
 				}
-				backoff := time.Duration(1<<attempt) * time.Second
-				slog.Info("Telegram failed to process image, re-encoding photos and retrying",
-					"postUrl", url, "error", err, "attempt", attempt+1, "backoff", backoff)
-				sleepFunc(backoff)
+				slog.Info("Retrying with re-encoded photos", "postUrl", url, "error", err)
 				continue
 			}
 			break
@@ -1391,6 +1405,8 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func uploadMediaToLogChannel(ctx context.Context, b *gotgbot.Bot, media gotgbot.InputMedia, invert bool) (*gotgbot.Message, error) {
+	normalizeMediaPhoto(media, false)
+	rewindMedia(media)
 	waitForMediaSendSlot(config.LogChannelID, true, 1)
 	waitForGlobalSlot()
 	switch v := media.(type) {

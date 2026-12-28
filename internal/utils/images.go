@@ -2,16 +2,20 @@ package utils
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"math"
 	"os/exec"
 	"strconv"
 
 	"github.com/anthonynsimon/bild/transform"
+	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
 
@@ -123,23 +127,124 @@ func ResizeThumbnail(input []byte) ([]byte, error) {
 	return processThumbnailImage(img)
 }
 
-func ReencodeImage(input []byte) ([]byte, error) {
-	img, _, err := image.Decode(bytes.NewReader(input))
+const (
+	telegramPhotoMaxBytes        = 10 * 1024 * 1024
+	telegramPhotoMaxDimensionSum = 10_000
+	telegramPhotoMaxRatio        = 20
+	telegramPhotoMaxInputPixels  = 32_000_000
+	telegramPhotoMaxOutputPixels = 16_000_000
+)
+
+var errTelegramPhotoTooLarge = errors.New("JPEG exceeds Telegram's 10 MiB photo limit")
+
+func NormalizeTelegramPhoto(r io.ReadSeeker, force bool) ([]byte, error) {
+	size, err := r.Seek(0, io.SeekEnd)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("measure Telegram photo: %w", err)
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("rewind Telegram photo: %w", err)
+	}
+	cfg, _, err := image.DecodeConfig(io.LimitReader(r, size))
+	if err != nil {
+		return nil, fmt.Errorf("read Telegram photo dimensions: %w", err)
+	}
+	width, height := cfg.Width, cfg.Height
+	if width <= 0 || height <= 0 || width > telegramPhotoMaxInputPixels/height {
+		return nil, fmt.Errorf("unsupported Telegram photo dimensions: %dx%d", width, height)
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("rewind Telegram photo: %w", err)
+	}
+	if !force && size <= telegramPhotoMaxBytes && width+height <= telegramPhotoMaxDimensionSum &&
+		max(width, height) <= telegramPhotoMaxRatio*min(width, height) {
+		return nil, nil
 	}
 
-	var buf bytes.Buffer
-	switch img.(type) {
-	case *image.NRGBA, *image.NRGBA64, *image.RGBA, *image.RGBA64, *image.Paletted:
-		if err := png.Encode(&buf, img); err != nil {
-			return nil, err
-		}
-	default:
-		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 95}); err != nil {
-			return nil, err
+	src, _, err := image.Decode(io.LimitReader(r, size))
+	if err != nil {
+		return nil, fmt.Errorf("decode Telegram photo: %w", err)
+	}
+	photoBounds := image.Rect(0, 0, width, height)
+	if bounds := src.Bounds(); bounds.Empty() || !bounds.In(photoBounds) {
+		return nil, fmt.Errorf("unexpected decoded Telegram photo bounds: %v", bounds)
+	} else if bounds != photoBounds {
+		src = telegramPhotoFrame{Image: src, canvas: photoBounds}
+	}
+	canvas, content := telegramPhotoLayout(width, height)
+	dst := image.NewRGBA(canvas)
+	draw.Draw(dst, canvas, image.White, image.Point{}, draw.Src)
+	if content.Size() == photoBounds.Size() {
+		draw.Draw(dst, content, src, photoBounds.Min, draw.Over)
+	} else {
+		draw.ApproxBiLinear.Scale(dst, content, src, photoBounds, draw.Over, nil)
+	}
+	return encodeTelegramPhotoJPEG(dst)
+}
+
+type telegramPhotoFrame struct {
+	image.Image
+	canvas image.Rectangle
+}
+
+func (f telegramPhotoFrame) Bounds() image.Rectangle { return f.canvas }
+
+func (f telegramPhotoFrame) ColorModel() color.Model { return color.NRGBAModel }
+
+func (f telegramPhotoFrame) At(x, y int) color.Color {
+	if !image.Pt(x, y).In(f.Image.Bounds()) {
+		return color.Transparent
+	}
+	return f.Image.At(x, y)
+}
+
+func telegramPhotoLayout(width, height int) (canvas, content image.Rectangle) {
+	long, short := max(width, height), min(width, height)
+	dimensions := func(targetLong int) (targetShort, paddedShort int) {
+		targetShort = max(1, int((int64(short)*int64(targetLong)+int64(long)/2)/int64(long)))
+		paddedShort = max(targetShort, (targetLong+telegramPhotoMaxRatio-1)/telegramPhotoMaxRatio)
+		return targetShort, paddedShort
+	}
+	low, high := 1, min(long, telegramPhotoMaxDimensionSum-1)
+	for low < high {
+		middle := (low + high + 1) / 2
+		_, paddedShort := dimensions(middle)
+		if middle+paddedShort <= telegramPhotoMaxDimensionSum && middle*paddedShort <= telegramPhotoMaxOutputPixels {
+			low = middle
+		} else {
+			high = middle - 1
 		}
 	}
+	targetShort, paddedShort := dimensions(low)
+	offset := (paddedShort - targetShort) / 2
+	if width >= height {
+		return image.Rect(0, 0, low, paddedShort), image.Rect(0, offset, low, offset+targetShort)
+	}
+	return image.Rect(0, 0, paddedShort, low), image.Rect(offset, 0, offset+targetShort, low)
+}
 
-	return buf.Bytes(), nil
+type telegramPhotoJPEGBuffer struct {
+	buffer bytes.Buffer
+}
+
+func (b *telegramPhotoJPEGBuffer) Write(p []byte) (int, error) {
+	if len(p) > telegramPhotoMaxBytes-b.buffer.Len() {
+		return 0, errTelegramPhotoTooLarge
+	}
+	return b.buffer.Write(p)
+}
+
+func encodeTelegramPhotoJPEG(img image.Image) ([]byte, error) {
+	var buf telegramPhotoJPEGBuffer
+	for _, quality := range [...]int{90, 80, 70, 55, 40, 25, 10} {
+		buf.buffer.Reset()
+		err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality})
+		if err == nil {
+			return buf.buffer.Bytes(), nil
+		}
+		if !errors.Is(err, errTelegramPhotoTooLarge) {
+			return nil, fmt.Errorf("encode Telegram photo: %w", err)
+		}
+	}
+	return nil, errTelegramPhotoTooLarge
 }
