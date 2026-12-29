@@ -662,14 +662,6 @@ func (h *Handler) handleStoryPin(pinData *PinData) ([]gotgbot.InputMedia, func()
 		}
 	}
 
-	mediaItems := make([]gotgbot.InputMedia, len(allBlocks))
-	var cleanups []func()
-	addCleanup := func(cleanup func()) {
-		if cleanup != nil {
-			cleanups = append(cleanups, cleanup)
-		}
-	}
-
 	results := downloader.DownloadAllMedia(allBlocks, func(index int, block StoryPinBlock) (gotgbot.InputMedia, func(), error) {
 		switch block.Typename {
 		case "StoryPinVideoBlock":
@@ -744,40 +736,16 @@ func (h *Handler) handleStoryPin(pinData *PinData) ([]gotgbot.InputMedia, func()
 		}
 	})
 
-	for _, result := range results {
-		if result.Err != nil {
-			h.incomplete = true
-			slog.Error("Failed to download story pin media", "Post", h.postID, "Index", result.Index, "Error", result.Err.Error())
-			continue
-		}
-		addCleanup(result.Cleanup)
-		mediaItems[result.Index] = result.Media
+	collection := downloader.CollectMediaResults(results, downloader.AllowPartial)
+	for _, result := range collection.Failures {
+		slog.Error("Failed to download story pin media", "Post", h.postID, "Index", result.Index, "Error", result.Err.Error())
 	}
-
-	filtered := make([]gotgbot.InputMedia, 0, len(mediaItems))
-	for _, item := range mediaItems {
-		if item != nil {
-			filtered = append(filtered, item)
-		}
-	}
-
-	if len(filtered) == 0 {
-		return nil, downloader.CombineCleanups(cleanups...)
-	}
-
-	return filtered, downloader.CombineCleanups(cleanups...)
+	h.incomplete = h.incomplete || collection.Incomplete
+	return collection.Medias, collection.Cleanup
 }
 
 func (h *Handler) handleCarousel(pinData *PinData) ([]gotgbot.InputMedia, func()) {
 	slots := pinData.CarouselData.CarouselSlots
-
-	mediaItems := make([]gotgbot.InputMedia, len(slots))
-	var cleanups []func()
-	addCleanup := func(cleanup func()) {
-		if cleanup != nil {
-			cleanups = append(cleanups, cleanup)
-		}
-	}
 
 	results := downloader.DownloadAllMedia(slots, func(index int, slot CarouselSlot) (gotgbot.InputMedia, func(), error) {
 		if slot.Videos != nil {
@@ -835,28 +803,12 @@ func (h *Handler) handleCarousel(pinData *PinData) ([]gotgbot.InputMedia, func()
 		}, cleanup, nil
 	})
 
-	for _, result := range results {
-		if result.Err != nil {
-			h.incomplete = true
-			slog.Error("Failed to download carousel media", "Post", h.postID, "Index", result.Index, "Error", result.Err.Error())
-			continue
-		}
-		addCleanup(result.Cleanup)
-		mediaItems[result.Index] = result.Media
+	collection := downloader.CollectMediaResults(results, downloader.AllowPartial)
+	for _, result := range collection.Failures {
+		slog.Error("Failed to download carousel media", "Post", h.postID, "Index", result.Index, "Error", result.Err.Error())
 	}
-
-	filtered := make([]gotgbot.InputMedia, 0, len(mediaItems))
-	for _, item := range mediaItems {
-		if item != nil {
-			filtered = append(filtered, item)
-		}
-	}
-
-	if len(filtered) == 0 {
-		return nil, downloader.CombineCleanups(cleanups...)
-	}
-
-	return filtered, downloader.CombineCleanups(cleanups...)
+	h.incomplete = h.incomplete || collection.Incomplete
+	return collection.Medias, collection.Cleanup
 }
 
 func pickBestVideo(videos *PinVideos) *VideoVariant {

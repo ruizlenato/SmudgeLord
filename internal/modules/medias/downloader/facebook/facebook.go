@@ -667,27 +667,11 @@ func downloadPhotoCarousel(photoURLs []string, id, logContext string) ([]gotgbot
 		}, cleanup, nil
 	})
 
-	medias := make([]gotgbot.InputMedia, 0, len(results))
-	cleanups := make([]func(), 0, len(results))
-	incomplete := false
-	for _, result := range results {
-		if result.Err != nil {
-			incomplete = true
-			slog.Debug("Facebook: failed to download "+logContext, "ID", id, "Index", result.Index, "Error", result.Err)
-			if result.Cleanup != nil {
-				result.Cleanup()
-			}
-			continue
-		}
-		if result.Cleanup != nil {
-			cleanups = append(cleanups, result.Cleanup)
-		}
-		if result.Media != nil {
-			medias = append(medias, result.Media)
-		}
+	collection := downloader.CollectMediaResults(results, downloader.AllowPartial)
+	for _, result := range collection.Failures {
+		slog.Debug("Facebook: failed to download "+logContext, "ID", id, "Index", result.Index, "Error", result.Err)
 	}
-
-	return medias, incomplete, downloader.CombineCleanups(cleanups...)
+	return collection.Medias, collection.Incomplete, collection.Cleanup
 }
 
 func downloadFile(url string) ([]byte, error) {

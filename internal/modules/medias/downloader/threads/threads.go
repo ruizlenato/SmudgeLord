@@ -292,9 +292,6 @@ func writeThreadsHeaderAndText(sb *strings.Builder, username, text string) {
 }
 
 func (h *Handler) handleCarousel(post Post) ([]gotgbot.InputMedia, func()) {
-	mediaCount := len(*post.CarouselMedia)
-	mediaItems := make([]gotgbot.InputMedia, mediaCount)
-
 	results := downloader.DownloadAllMedia(*post.CarouselMedia, func(index int, threadsMedia CarouselMedia) (gotgbot.InputMedia, func(), error) {
 		filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Threads_%d_%s_%s", index, h.username, h.postID))
 		if len(threadsMedia.VideoVersions) == 0 {
@@ -311,36 +308,15 @@ func (h *Handler) handleCarousel(post Post) ([]gotgbot.InputMedia, func()) {
 		return h.downloadVideo(filename, threadsMedia.VideoVersions[0].URL, threadsMedia.OriginalWidth, threadsMedia.OriginalHeight, threadsMedia.ImageVersions.Candidates)
 	})
 
-	var cleanups []func()
-	addCleanup := func(cleanup func()) {
-		if cleanup != nil {
-			cleanups = append(cleanups, cleanup)
-		}
+	collection := downloader.CollectMediaResults(results, downloader.AllowPartial)
+	for _, result := range collection.Failures {
+		slog.Error("Failed to download media in carousel",
+			"Post Info", []string{h.username, h.postID},
+			"Media Count", result.Index,
+			"Error", result.Err.Error())
 	}
-
-	for _, result := range results {
-		if result.Err != nil {
-			h.incomplete = true
-			slog.Error("Failed to download media in carousel",
-				"Post Info", []string{h.username, h.postID},
-				"Media Count", result.Index,
-				"Error", result.Err.Error())
-			continue
-		}
-		addCleanup(result.Cleanup)
-		if result.Media != nil {
-			mediaItems[result.Index] = result.Media
-		}
-	}
-
-	nonNil := make([]gotgbot.InputMedia, 0, len(mediaItems))
-	for _, m := range mediaItems {
-		if m != nil {
-			nonNil = append(nonNil, m)
-		}
-	}
-
-	return nonNil, downloader.CombineCleanups(cleanups...)
+	h.incomplete = h.incomplete || collection.Incomplete
+	return collection.Medias, collection.Cleanup
 }
 
 func (h *Handler) handleVideo(post Post) ([]gotgbot.InputMedia, func()) {

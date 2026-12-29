@@ -830,8 +830,6 @@ func getCaption(tikTokData TikTokData) string {
 
 func (h *Handler) handleImages(tikTokData TikTokData) ([]gotgbot.InputMedia, func(), bool) {
 	images := tikTokData.AwemeList[0].ImagePostInfo.Images
-	mediaItems := make([]gotgbot.InputMedia, len(images))
-
 	results := downloader.DownloadAllMedia(images, func(index int, media Image) (gotgbot.InputMedia, func(), error) {
 		imageURL := pickImageURL(media)
 		if imageURL == "" {
@@ -850,31 +848,11 @@ func (h *Handler) handleImages(tikTokData TikTokData) ([]gotgbot.InputMedia, fun
 		}, cleanup, nil
 	})
 
-	var cleanups []func()
-	var incomplete bool
-
-	for _, result := range results {
-		if result.Err != nil {
-			incomplete = true
-			slog.Error("Failed to download media", "Post", []string{h.username, h.postID}, "Index", result.Index)
-			continue
-		}
-		if result.Media != nil {
-			mediaItems[result.Index] = result.Media
-			if result.Cleanup != nil {
-				cleanups = append(cleanups, result.Cleanup)
-			}
-		}
+	collection := downloader.CollectMediaResults(results, downloader.AllowPartial)
+	for _, result := range collection.Failures {
+		slog.Error("Failed to download media", "Post", []string{h.username, h.postID}, "Index", result.Index)
 	}
-
-	nonNil := make([]gotgbot.InputMedia, 0, len(mediaItems))
-	for _, m := range mediaItems {
-		if m != nil {
-			nonNil = append(nonNil, m)
-		}
-	}
-
-	return nonNil, downloader.CombineCleanups(cleanups...), incomplete
+	return collection.Medias, collection.Cleanup, collection.Incomplete
 }
 
 func (h *Handler) handleVideo(tikTokData TikTokData) ([]gotgbot.InputMedia, func()) {

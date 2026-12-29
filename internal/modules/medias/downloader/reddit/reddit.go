@@ -726,8 +726,6 @@ func (h *Handler) processRedlibGallery(content [][][]byte, response *http.Respon
 		return nil, nil
 	}
 
-	mediaCount := len(content)
-	mediaItems := make([]gotgbot.InputMedia, mediaCount)
 	client := h.client
 	if client == nil {
 		jar, _ := cookiejar.New(nil)
@@ -760,37 +758,12 @@ func (h *Handler) processRedlibGallery(content [][][]byte, response *http.Respon
 		}, cleanup, nil
 	})
 
-	var collectedCleanups []func()
-	var failedCount int
-	var firstErr error
-	for _, result := range results {
-		if result.Err != nil {
-			failedCount++
-			if firstErr == nil {
-				firstErr = result.Err
-			}
-			continue
-		}
-		mediaItems[result.Index] = result.Media
-		collectedCleanups = append(collectedCleanups, result.Cleanup)
-	}
-	if failedCount > 0 {
-		slog.Info("Failed to download media in Redlib gallery",
-			"Post", fmt.Sprintf("%s/%s", h.subreddit, h.postID),
-			"Failed", failedCount,
-			"Total", mediaCount,
-			"Error", firstErr.Error())
-		downloader.CombineCleanups(collectedCleanups...)()
+	collection := downloader.CollectMediaResults(results, downloader.RequireComplete)
+	if collection.Err != nil {
+		slog.Info("Failed to download media in Redlib gallery", "Post", fmt.Sprintf("%s/%s", h.subreddit, h.postID), "Failed", len(collection.Failures), "Total", len(content), "Error", collection.Err)
 		return nil, nil
 	}
-
-	filtered := make([]gotgbot.InputMedia, 0, len(mediaItems))
-	for _, item := range mediaItems {
-		if item != nil {
-			filtered = append(filtered, item)
-		}
-	}
-	return filtered, downloader.CombineCleanups(collectedCleanups...)
+	return collection.Medias, collection.Cleanup
 }
 
 func (h *Handler) getAPIData() *Data {
@@ -872,11 +845,6 @@ func (h *Handler) processAPIMedia(data *Data) ([]gotgbot.InputMedia, func(), err
 			mediaIDs[i] = item.MediaID
 		}
 
-		mediaCount := len(mediaIDs)
-		mediaItems := make([]gotgbot.InputMedia, mediaCount)
-		var collectedCleanups []func()
-		var hadError bool
-
 		results := downloader.DownloadAllMedia(mediaIDs, func(_ int, mediaID string) (gotgbot.InputMedia, func(), error) {
 			media, exists := (*data.MediaMetadata)[mediaID]
 			if !exists {
@@ -902,35 +870,11 @@ func (h *Handler) processAPIMedia(data *Data) ([]gotgbot.InputMedia, func(), err
 			}, cleanup, nil
 		})
 
-		for _, result := range results {
-			if result.Err != nil {
-				slog.Error("Failed to download media in gallery",
-					"Error", result.Err.Error())
-				hadError = true
-				continue
-			}
-			if result.Media == nil {
-				continue
-			}
-			mediaItems[result.Index] = result.Media
-			collectedCleanups = append(collectedCleanups, result.Cleanup)
+		collection := downloader.CollectMediaResults(results, downloader.RequireComplete)
+		if collection.Err != nil {
+			return nil, nil, fmt.Errorf("failed to download gallery: %w", collection.Err)
 		}
-		if hadError {
-			downloader.CombineCleanups(collectedCleanups...)()
-			return nil, nil, fmt.Errorf("failed to download one or more gallery media")
-		}
-
-		filteredMedia := make([]gotgbot.InputMedia, 0, len(mediaItems))
-		for _, media := range mediaItems {
-			if media != nil {
-				filteredMedia = append(filteredMedia, media)
-			}
-		}
-		if len(filteredMedia) == 0 {
-			return nil, nil, nil
-		}
-
-		return filteredMedia, downloader.CombineCleanups(collectedCleanups...), nil
+		return collection.Medias, collection.Cleanup, nil
 	}
 
 	if data.IsRedditMediaDomain && data.Domain == "i.redd.it" {

@@ -274,9 +274,6 @@ func (h *Handler) findFirstAvailableVideoFormat(stream VideoStream) VideoInfo {
 }
 
 func (h *Handler) handleImages(noteData NoteBody) ([]gotgbot.InputMedia, func(), bool) {
-	mediaCount := len(noteData.ImageList)
-	mediaItems := make([]gotgbot.InputMedia, mediaCount)
-
 	results := downloader.DownloadAllMedia(noteData.ImageList, func(index int, media Images) (gotgbot.InputMedia, func(), error) {
 		if media.LivePhoto {
 			if videoInfo := h.findFirstAvailableVideoFormat(media.Stream); videoInfo != nil {
@@ -310,31 +307,12 @@ func (h *Handler) handleImages(noteData NoteBody) ([]gotgbot.InputMedia, func(),
 		}, cleanup, nil
 	})
 
-	var cleanups []func()
-	var incomplete bool
-	for _, result := range results {
-		if result.Err != nil {
-			incomplete = true
-			slog.Error("Failed to download media in carousel",
-				"Post Info", []string{h.username, h.postID},
-				"Media Count", result.Index,
-				"Error", result.Err.Error())
-			continue
-		}
-		if result.Cleanup != nil {
-			cleanups = append(cleanups, result.Cleanup)
-		}
-		if result.Media != nil {
-			mediaItems[result.Index] = result.Media
-		}
+	collection := downloader.CollectMediaResults(results, downloader.AllowPartial)
+	for _, result := range collection.Failures {
+		slog.Error("Failed to download media in carousel",
+			"Post Info", []string{h.username, h.postID},
+			"Media Count", result.Index,
+			"Error", result.Err.Error())
 	}
-
-	nonNil := make([]gotgbot.InputMedia, 0, len(mediaItems))
-	for _, m := range mediaItems {
-		if m != nil {
-			nonNil = append(nonNil, m)
-		}
-	}
-
-	return nonNil, downloader.CombineCleanups(cleanups...), incomplete
+	return collection.Medias, collection.Cleanup, collection.Incomplete
 }

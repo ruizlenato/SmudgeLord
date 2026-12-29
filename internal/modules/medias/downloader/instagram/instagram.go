@@ -375,9 +375,6 @@ func (h *Handler) handleImage(data *ShortcodeMedia) ([]gotgbot.InputMedia, func(
 }
 
 func (h *Handler) handleSidecar(data *ShortcodeMedia) ([]gotgbot.InputMedia, func()) {
-	mediaCount := len(data.EdgeSidecarToChildren.Edges)
-	mediaItems := make([]gotgbot.InputMedia, mediaCount)
-
 	results := downloader.DownloadAllMedia(data.EdgeSidecarToChildren.Edges, func(index int, edge Edges) (gotgbot.InputMedia, func(), error) {
 		media, cleanup, err := h.downloadMedia(edge)
 		if err != nil || media.file == nil {
@@ -411,31 +408,14 @@ func (h *Handler) handleSidecar(data *ShortcodeMedia) ([]gotgbot.InputMedia, fun
 		return videoMedia, cleanup, nil
 	})
 
-	var cleanups []func()
-	for _, result := range results {
-		if result.Cleanup != nil {
-			cleanups = append(cleanups, result.Cleanup)
-		}
-		if result.Err != nil {
-			h.incomplete = true
-			slog.Info("Failed to download media in sidecar",
-				"Post Info", []string{h.username, h.postID},
-				"Error", result.Err.Error())
-			continue
-		}
-		if result.Media != nil {
-			mediaItems[result.Index] = result.Media
-		}
+	collection := downloader.CollectMediaResults(results, downloader.AllowPartial)
+	for _, result := range collection.Failures {
+		slog.Info("Failed to download media in sidecar",
+			"Post Info", []string{h.username, h.postID},
+			"Error", result.Err.Error())
 	}
-
-	nonNil := make([]gotgbot.InputMedia, 0, len(mediaItems))
-	for _, m := range mediaItems {
-		if m != nil {
-			nonNil = append(nonNil, m)
-		}
-	}
-
-	return nonNil, downloader.CombineCleanups(cleanups...)
+	h.incomplete = h.incomplete || collection.Incomplete
+	return collection.Medias, collection.Cleanup
 }
 
 func displayResourceURL(resources []DisplayResources, displayURL string) string {

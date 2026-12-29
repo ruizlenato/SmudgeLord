@@ -264,9 +264,6 @@ func (h *Handler) handleVideoFromURLs(playlistURL, thumbnailURL string) ([]gotgb
 }
 
 func (h *Handler) handleImage(blueskyImages []Image) ([]gotgbot.InputMedia, func()) {
-	mediaCount := len(blueskyImages)
-	mediaItems := make([]gotgbot.InputMedia, mediaCount)
-
 	results := downloader.DownloadAllMedia(blueskyImages, func(_ int, media Image) (gotgbot.InputMedia, func(), error) {
 		file, cleanup, err := downloader.FetchStreamFromURL(media.Fullsize)
 		if err != nil {
@@ -281,37 +278,15 @@ func (h *Handler) handleImage(blueskyImages []Image) ([]gotgbot.InputMedia, func
 		}, cleanup, nil
 	})
 
-	var cleanups []func()
-	for _, result := range results {
-		if result.Err != nil {
-			h.incomplete = true
-			slog.Error("Failed to download media in carousel",
-				"Post Info", []string{h.username, h.postID},
-				"Media Count", result.Index,
-				"Error", result.Err.Error())
-			if result.Cleanup != nil {
-				cleanups = append(cleanups, result.Cleanup)
-			}
-			continue
-		}
-		if result.Media != nil {
-			cleanups = append(cleanups, result.Cleanup)
-			mediaItems[result.Index] = result.Media
-		}
+	collection := downloader.CollectMediaResults(results, downloader.AllowPartial)
+	for _, result := range collection.Failures {
+		slog.Error("Failed to download media in carousel",
+			"Post Info", []string{h.username, h.postID},
+			"Media Count", result.Index,
+			"Error", result.Err.Error())
 	}
-
-	nonNil := make([]gotgbot.InputMedia, 0, len(mediaItems))
-	for _, m := range mediaItems {
-		if m != nil {
-			nonNil = append(nonNil, m)
-		}
-	}
-
-	if len(cleanups) > 0 {
-		return nonNil, downloader.CombineCleanups(cleanups...)
-	}
-
-	return nonNil, nil
+	h.incomplete = h.incomplete || collection.Incomplete
+	return collection.Medias, collection.Cleanup
 }
 
 func (h *Handler) buildArticle(data BlueskyData, mainMedias []gotgbot.InputMedia) (*downloader.ArticleContent, func()) {
