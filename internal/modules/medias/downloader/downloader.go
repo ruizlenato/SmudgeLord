@@ -231,7 +231,7 @@ func FetchStreamWithClient(mediaURL string, client *http.Client, anubisSolver An
 
 func fetchStreamToTempFile(mediaURL, pattern string, client *http.Client, anubisSolver AnubisSolver) (*os.File, func(), error) {
 	if client == nil {
-		client = http.DefaultClient
+		client = utils.StreamClient
 	}
 
 	req, err := http.NewRequest("GET", mediaURL, nil)
@@ -607,7 +607,7 @@ func FetchWithClient(mediaURL string, client *http.Client, anubisSolver AnubisSo
 
 func FetchWithClientAndResponse(mediaURL string, client *http.Client, anubisSolver AnubisSolver) ([]byte, *http.Response, error) {
 	if client == nil {
-		client = http.DefaultClient
+		client = utils.SegmentClient
 	}
 
 	req, err := http.NewRequest("GET", mediaURL, nil)

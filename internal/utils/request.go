@@ -22,8 +22,12 @@ type HTTPCaller struct {
 
 var (
 	defaultTransport  = NewTransport()
-	DefaultHTTPCaller = &HTTPCaller{Client: NewHTTPClient(0)}
-	APIHTTPCaller     = &HTTPCaller{Client: NewHTTPClient(30 * time.Second)}
+	StreamClient      = NewHTTPClient(0)
+	APIClient         = NewHTTPClient(30 * time.Second)
+	SegmentClient     = NewHTTPClient(30 * time.Second)
+	ThumbnailClient   = NewHTTPClient(10 * time.Second)
+	DefaultHTTPCaller = &HTTPCaller{Client: StreamClient}
+	APIHTTPCaller     = &HTTPCaller{Client: APIClient}
 )
 
 func NewTransport() *http.Transport {
@@ -128,11 +132,11 @@ type RequestParams struct {
 }
 
 func Request(rawURL string, params RequestParams) (*http.Response, error) {
-	return DefaultHTTPCaller.Call(rawURL, params)
+	return APIHTTPCaller.Call(rawURL, params)
 }
 
 func RequestContext(ctx context.Context, rawURL string, params RequestParams) (*http.Response, error) {
-	return DefaultHTTPCaller.CallContext(ctx, rawURL, params)
+	return APIHTTPCaller.CallContext(ctx, rawURL, params)
 }
 
 type RetryCaller struct {
