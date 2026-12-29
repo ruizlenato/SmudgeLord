@@ -2,12 +2,17 @@ package utils
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -140,31 +145,179 @@ type RetryCaller struct {
 
 var ErrMaxRetryAttempts = errors.New("max retry attempts reached")
 
+const maxRetryAfterWait = 60 * time.Second
+
+func IsRetryableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+
+	var (
+		certUnknownAuth x509.UnknownAuthorityError
+		certInvalid     x509.CertificateInvalidError
+		certHostname    x509.HostnameError
+		tlsHeaderErr    tls.RecordHeaderError
+		urlErr          *url.Error
+	)
+	if errors.As(err, &certUnknownAuth) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &certHostname) ||
+		errors.As(err, &tlsHeaderErr) {
+		return false
+	}
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		msg := strings.ToLower(urlErr.Err.Error())
+		if strings.Contains(msg, "unsupported protocol scheme") ||
+			strings.Contains(msg, "invalid url") ||
+			strings.Contains(msg, "missing protocol scheme") ||
+			strings.Contains(msg, "missing port in address") ||
+			strings.Contains(msg, "no host in request url") {
+			return false
+		}
+	}
+
+	if errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "unexpected eof") ||
+		strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "timeout") ||
+		strings.Contains(msg, "temporary")
+}
+
+func IsRetryableStatus(status int) bool {
+	switch status {
+	case http.StatusTooManyRequests,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func ParseRetryAfter(header string) time.Duration {
+	value := strings.TrimSpace(header)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if when, err := http.ParseTime(value); err == nil {
+		wait := time.Until(when)
+		if wait <= 0 {
+			return 0
+		}
+		return wait
+	}
+	return 0
+}
+
+func isIdempotentMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	default:
+		return false
+	}
+}
+
 func (r *RetryCaller) Request(rawURL string, params RequestParams) (*http.Response, error) {
 	return r.RequestContext(context.Background(), rawURL, params)
 }
 
 func (r *RetryCaller) RequestContext(ctx context.Context, rawURL string, params RequestParams) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	caller := r.Caller
 	if caller == nil {
 		caller = DefaultHTTPCaller
 	}
+	maxAttempts := r.MaxAttempts
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	idempotent := isIdempotentMethod(params.Method)
+	retryAfterCap := max(r.MaxDelay, maxRetryAfterWait)
 
-	resp, err := RetryWithBackoffContext(
-		ctx,
-		func(callCtx context.Context) (*http.Response, error) {
-			return caller.CallContext(callCtx, rawURL, params)
-		},
-		r.MaxAttempts,
-		r.StartDelay,
-		r.MaxDelay,
-		r.ExponentBase,
-	)
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil) {
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+
+		resp, err := caller.CallContext(ctx, rawURL, params)
+		if err == nil {
+			if !idempotent || !IsRetryableStatus(resp.StatusCode) || attempt >= maxAttempts-1 {
+				return resp, nil
+			}
+			wait := applyJitter(computeBackoffDelay(r.StartDelay, r.MaxDelay, r.ExponentBase, attempt), r.MaxDelay)
+			if retryAfter := ParseRetryAfter(resp.Header.Get("Retry-After")); retryAfter > wait {
+				wait = min(retryAfter, retryAfterCap)
+			}
+			if resp.Body != nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+			}
+			if waitErr := sleepWithContext(ctx, wait); waitErr != nil {
+				return nil, waitErr
+			}
+			continue
+		}
+
+		lastErr = err
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 			return nil, err
 		}
-		return nil, errors.Join(err, ErrMaxRetryAttempts)
+		if !IsRetryableError(err) {
+			return nil, err
+		}
+		if attempt >= maxAttempts-1 {
+			break
+		}
+
+		wait := applyJitter(computeBackoffDelay(r.StartDelay, r.MaxDelay, r.ExponentBase, attempt), r.MaxDelay)
+		if waitErr := sleepWithContext(ctx, wait); waitErr != nil {
+			return nil, waitErr
+		}
 	}
-	return resp, nil
+
+	return nil, errors.Join(lastErr, ErrMaxRetryAttempts)
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	select {
+	case <-ctx.Done():
+		if !timer.Stop() {
+			<-timer.C
+		}
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
