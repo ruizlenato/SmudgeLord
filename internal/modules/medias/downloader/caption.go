@@ -16,11 +16,12 @@ const (
 	maxCaptionLength = 1024
 	captionOmission  = "..."
 	captionReference = `&(?:#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);?`
+	captionTagSpace  = " \t\n\r\v"
 )
 
-var captionLexeme = regexp.MustCompile(`<(/?)([a-zA-Z][a-zA-Z0-9-]*)(\s+(?:"[^"]*"|'[^']*'|[^"'<>])*)?>|` + captionReference)
+var captionLexeme = regexp.MustCompile(`<(/?)([a-zA-Z][a-zA-Z0-9-]*)([` + captionTagSpace + `\f]+(?:"[^"]*"|'[^']*'|[^"'<>])*)?>|` + captionReference)
 var captionEntity = regexp.MustCompile(captionReference)
-var captionAttribute = regexp.MustCompile(`^\s+([^\s=<>/"'\x00]+)(?:\s*=\s*(?:"([^"\x00]*)"|'([^'\x00]*)'|([a-zA-Z0-9.-]*)))?`)
+var captionAttribute = regexp.MustCompile(`^[` + captionTagSpace + `]+([^` + captionTagSpace + `\f=<>/"'\x00]+)(?:[` + captionTagSpace + `]*=[` + captionTagSpace + `]*(?:"([^"\x00]*)"|'([^'\x00]*)'|([a-zA-Z0-9.-]*)))?`)
 
 type captionToken struct {
 	markup  string
@@ -135,15 +136,19 @@ func captionQuoteLimit(quote []captionToken, limit, beforeLength int) int {
 }
 
 func hasCaptionLink(tokens []captionToken, url string) bool {
-	var anchors []bool
+	depth := 0
+	outerMatches := false
 	for _, token := range tokens {
 		if token.tag == "a" {
 			if token.closing {
-				anchors = anchors[:len(anchors)-1]
+				depth--
 			} else {
-				anchors = append(anchors, token.href != "" && token.href == url)
+				if depth == 0 {
+					outerMatches = token.href != "" && token.href == url
+				}
+				depth++
 			}
-		} else if len(anchors) > 0 && anchors[len(anchors)-1] && strings.TrimSpace(token.text) != "" {
+		} else if depth > 0 && outerMatches && strings.TrimSpace(token.text) != "" {
 			return true
 		}
 	}
@@ -187,13 +192,13 @@ func decodeCaptionAttribute(value string) string {
 
 func captionTagArgument(name, attributes string) (string, bool) {
 	var argument string
-	for strings.TrimSpace(attributes) != "" {
+	for strings.Trim(attributes, captionTagSpace) != "" {
 		match := captionAttribute.FindStringSubmatch(attributes)
 		if match == nil {
 			return "", false
 		}
 		attributes = attributes[len(match[0]):]
-		if attributes != "" && !strings.ContainsRune(" \t\n\r\f", rune(attributes[0])) {
+		if attributes != "" && strings.IndexByte(captionTagSpace, attributes[0]) < 0 {
 			return "", false
 		}
 		switch {
@@ -210,7 +215,7 @@ func captionTagArgument(name, attributes string) (string, bool) {
 		return "", argument == "tg-spoiler"
 	case "tg-emoji":
 		id, err := strconv.ParseInt(argument, 10, 64)
-		return "", err == nil && id != 0
+		return "", err == nil && id != 0 && strconv.FormatInt(id, 10) == argument
 	}
 	return argument, true
 }
@@ -271,7 +276,7 @@ func tokenizeCaption(input string) []captionToken {
 			openTags = append(openTags, captionTag{name: name, literal: !valid})
 			continue
 		}
-		if strings.TrimSpace(attributes) != "" {
+		if strings.Trim(attributes, captionTagSpace) != "" {
 			appendText(lexeme)
 			continue
 		}
