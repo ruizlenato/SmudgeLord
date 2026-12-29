@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
@@ -162,4 +163,33 @@ func CollectMediaResultsContext(ctx context.Context, results []MediaResult, poli
 		}
 	}
 	return collection
+}
+
+type CooldownTracker struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+func (c *CooldownTracker) Active(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	until, ok := c.until[key]
+	if ok && time.Now().After(until) {
+		delete(c.until, key)
+		return false
+	}
+	return ok
+}
+
+func (c *CooldownTracker) Set(key string, duration time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if duration <= 0 {
+		delete(c.until, key)
+		return
+	}
+	if c.until == nil {
+		c.until = make(map[string]time.Time)
+	}
+	c.until[key] = time.Now().Add(duration)
 }

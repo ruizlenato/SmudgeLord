@@ -58,7 +58,7 @@ var (
 	invidiousMu           sync.Mutex
 	invidiousInstances    []string
 	invidiousInstancesExp time.Time
-	invidiousFailedUntil  = make(map[string]time.Time)
+	instanceCooldowns     downloader.CooldownTracker
 	invidiousStrikes      = make(map[string]int)
 	invidiousRouteCounter uint64
 	invidiousLastGood     string
@@ -437,7 +437,7 @@ func orderedInvidiousInstances() []string {
 	cooledDown := make([]string, 0, len(list))
 	seen := make(map[string]bool, len(list))
 
-	if lastGood != "" && slices.Contains(list, lastGood) && !isInvidiousInstanceInCooldown(lastGood) {
+	if lastGood != "" && slices.Contains(list, lastGood) && !instanceCooldowns.Active(lastGood) {
 		ordered = append(ordered, lastGood)
 		seen[lastGood] = true
 	}
@@ -449,7 +449,7 @@ func orderedInvidiousInstances() []string {
 		}
 		seen[instance] = true
 
-		if isInvidiousInstanceInCooldown(instance) {
+		if instanceCooldowns.Active(instance) {
 			cooledDown = append(cooledDown, instance)
 			continue
 		}
@@ -471,27 +471,12 @@ func setInvidiousLastGood(instance string) {
 	invidiousMu.Unlock()
 }
 
-func isInvidiousInstanceInCooldown(instance string) bool {
-	invidiousMu.Lock()
-	defer invidiousMu.Unlock()
-
-	until, exists := invidiousFailedUntil[instance]
-	if !exists {
-		return false
-	}
-	if time.Now().After(until) {
-		delete(invidiousFailedUntil, instance)
-		return false
-	}
-	return true
-}
-
 func markInvidiousInstanceFailed(instance string, err error) {
 	invidiousMu.Lock()
 	defer invidiousMu.Unlock()
 
 	if !invidiousPermanentFailure(err) {
-		invidiousFailedUntil[instance] = time.Now().Add(invidiousInstanceCooldown)
+		instanceCooldowns.Set(instance, invidiousInstanceCooldown)
 		return
 	}
 
@@ -504,13 +489,13 @@ func markInvidiousInstanceFailed(instance string, err error) {
 		cooldown = invidiousMaxCooldown
 	}
 
-	invidiousFailedUntil[instance] = time.Now().Add(cooldown)
+	instanceCooldowns.Set(instance, cooldown)
 }
 
 func markInvidiousInstanceSucceeded(instance string) {
 	invidiousMu.Lock()
 	delete(invidiousStrikes, instance)
-	delete(invidiousFailedUntil, instance)
+	instanceCooldowns.Set(instance, 0)
 	invidiousMu.Unlock()
 }
 

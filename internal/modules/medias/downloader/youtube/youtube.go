@@ -43,7 +43,7 @@ var (
 	cachedYTClient    *youtubedl.Client
 	cachedYTClientExp time.Time
 	proxyHTTPClients  = make(map[string]*http.Client)
-	failedProxyUntil  = make(map[string]time.Time)
+	proxyCooldowns    downloader.CooldownTracker
 )
 
 func getVideoFormat(video *youtubedl.Video, itag int) (*youtubedl.Format, error) {
@@ -130,26 +130,6 @@ func getOrCreateProxyHTTPClient(proxy string) (*http.Client, error) {
 	return client, nil
 }
 
-func isProxyInCooldown(proxy string) bool {
-	ytClientMu.Lock()
-	defer ytClientMu.Unlock()
-	until, exists := failedProxyUntil[proxy]
-	if !exists {
-		return false
-	}
-	if time.Now().After(until) {
-		delete(failedProxyUntil, proxy)
-		return false
-	}
-	return true
-}
-
-func markProxyFailed(proxy string) {
-	ytClientMu.Lock()
-	failedProxyUntil[proxy] = time.Now().Add(proxyRetryCooldown)
-	ytClientMu.Unlock()
-}
-
 func storeCachedYoutubeClient(client *youtubedl.Client) {
 	ytClientMu.Lock()
 	cachedYTClient = client
@@ -185,14 +165,14 @@ func ConfigureYoutubeClient() *youtubedl.Client {
 
 	var lastErr error
 	for index, proxy := range config.Socks5Proxies {
-		if isProxyInCooldown(proxy) {
+		if proxyCooldowns.Active(proxy) {
 			continue
 		}
 
 		httpClient, parseErr := getOrCreateProxyHTTPClient(proxy)
 		if parseErr != nil {
 			slog.Error("Couldn't parse proxy URL", "Proxy", proxy, "Index", index, "Error", parseErr.Error())
-			markProxyFailed(proxy)
+			proxyCooldowns.Set(proxy, proxyRetryCooldown)
 			lastErr = parseErr
 			continue
 		}
@@ -211,7 +191,7 @@ func ConfigureYoutubeClient() *youtubedl.Client {
 				"Proxy", proxy,
 				"Index", index,
 				"Error", err.Error())
-			markProxyFailed(proxy)
+			proxyCooldowns.Set(proxy, proxyRetryCooldown)
 			lastErr = err
 			continue
 		}

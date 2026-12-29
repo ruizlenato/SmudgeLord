@@ -56,7 +56,7 @@ var (
 	redlibRouteCounter uint64
 	redlibClientsMu    sync.Mutex
 	redlibClients      = make(map[string]redlibClientPair)
-	redlibFailedUntil  = make(map[string]time.Time)
+	redlibCooldowns    downloader.CooldownTracker
 )
 
 func getRedlibClients(instance string) redlibClientPair {
@@ -96,26 +96,6 @@ func getRedlibClients(instance string) redlibClientPair {
 	}
 	redlibClients[instance] = pair
 	return pair
-}
-
-func isRedlibInstanceInCooldown(instance string) bool {
-	redlibClientsMu.Lock()
-	defer redlibClientsMu.Unlock()
-	until, exists := redlibFailedUntil[instance]
-	if !exists {
-		return false
-	}
-	if time.Now().After(until) {
-		delete(redlibFailedUntil, instance)
-		return false
-	}
-	return true
-}
-
-func markRedlibInstanceFailed(instance string) {
-	redlibClientsMu.Lock()
-	redlibFailedUntil[instance] = time.Now().Add(redlibInstanceCooldown)
-	redlibClientsMu.Unlock()
 }
 
 var (
@@ -271,14 +251,14 @@ func (h *Handler) getRedlibData() ([]gotgbot.InputMedia, string, bool, func()) {
 	cooledDown := make([]string, 0, len(redlibInstances)+len(redlibFallbackInstances))
 	for i := 0; i < len(redlibInstances); i++ {
 		instance := redlibInstances[(startIdx+i)%len(redlibInstances)]
-		if isRedlibInstanceInCooldown(instance) {
+		if redlibCooldowns.Active(instance) {
 			cooledDown = append(cooledDown, instance)
 			continue
 		}
 		ordered = append(ordered, instance)
 	}
 	for _, instance := range redlibFallbackInstances {
-		if isRedlibInstanceInCooldown(instance) {
+		if redlibCooldowns.Active(instance) {
 			cooledDown = append(cooledDown, instance)
 			continue
 		}
@@ -291,7 +271,7 @@ func (h *Handler) getRedlibData() ([]gotgbot.InputMedia, string, bool, func()) {
 
 		response, err := h.fetchRedlibInstance(targetURL, instance)
 		if err != nil {
-			markRedlibInstanceFailed(instance)
+			redlibCooldowns.Set(instance, redlibInstanceCooldown)
 			slog.Info("Redlib instance failed, trying next", "instance", instance, "post", postRef, "error", err.Error())
 			continue
 		}
