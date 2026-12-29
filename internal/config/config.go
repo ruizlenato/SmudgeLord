@@ -2,6 +2,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strconv"
@@ -10,9 +12,14 @@ import (
 	"github.com/joho/godotenv"
 )
 
+const (
+	defaultRedisAddr     = "localhost:6379"
+	defaultWeatherAPIKey = "8de2d8b3a93542c9a2d8b3a935a2c909"
+)
+
 var (
 	TelegramToken       string
-	LogLevel            slog.Leveler
+	LogLevel            slog.Leveler = slog.LevelError
 	LastFMKey           string
 	DatabaseFile        string
 	BotAPIURL           string
@@ -23,31 +30,31 @@ var (
 	Socks5Proxies       []string
 	OwnerID             int64
 	LogChannelID        int64
+	RedisAddr           = defaultRedisAddr
+	RedisPassword       string
+	RedisDB             int
+	WeatherAPIKey       = defaultWeatherAPIKey
 )
 
-func init() {
-	if err := godotenv.Load(); err != nil {
-		slog.Error("Error loading .env file",
-			"error", err.Error())
+func Load() error {
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("error loading .env file", "error", err.Error())
 	}
 
 	TelegramToken = os.Getenv("TELEGRAM_TOKEN")
 	if TelegramToken == "" {
-		slog.Error(`You need to set the "TELEGRAM_TOKEN" in the .env file!`)
-		os.Exit(1)
-
+		return errors.New(`missing required environment variable "TELEGRAM_TOKEN"`)
 	}
 
 	logLevelStr := os.Getenv("LOG_LEVEL")
 	if logLevelStr == "" {
 		logLevelStr = "ERROR"
 	}
-	LogLevel = parseLogLevel(logLevelStr)
+	LogLevel = parseLogLevel(strings.ToUpper(strings.TrimSpace(logLevelStr)))
 
 	LastFMKey = os.Getenv("LASTFM_API_KEY")
 	if LastFMKey == "" {
-		slog.Error(`You need to set the "LASTFM_API_KEY" in the .env file!`)
-		os.Exit(1)
+		return errors.New(`missing required environment variable "LASTFM_API_KEY"`)
 	}
 
 	DatabaseFile = os.Getenv("DATABASE_FILE")
@@ -64,17 +71,47 @@ func init() {
 	Socks5Proxy = os.Getenv("SOCKS5_PROXY")
 	Socks5Proxies = parseProxyList(Socks5Proxy)
 
-	LogChannelID, _ = strconv.ParseInt(os.Getenv("CHANNEL_LOG_ID"), 10, 64)
-	if LogChannelID == 0 {
-		slog.Error(`You need to set the "CHANNEL_LOG_ID" in the .env file!`)
-		os.Exit(1)
+	rawLogChannelID := os.Getenv("CHANNEL_LOG_ID")
+	if rawLogChannelID == "" {
+		return errors.New(`missing required environment variable "CHANNEL_LOG_ID"`)
+	}
+	logChannelID, err := strconv.ParseInt(rawLogChannelID, 10, 64)
+	if err != nil || logChannelID == 0 {
+		return fmt.Errorf(`invalid "CHANNEL_LOG_ID": %q`, rawLogChannelID)
+	}
+	LogChannelID = logChannelID
+
+	rawOwnerID := os.Getenv("OWNER_ID")
+	if rawOwnerID == "" {
+		return errors.New(`missing required environment variable "OWNER_ID"`)
+	}
+	ownerID, err := strconv.ParseInt(rawOwnerID, 10, 64)
+	if err != nil || ownerID == 0 {
+		return fmt.Errorf(`invalid "OWNER_ID": %q`, rawOwnerID)
+	}
+	OwnerID = ownerID
+
+	RedisAddr = strings.TrimSpace(os.Getenv("REDIS_ADDR"))
+	if RedisAddr == "" {
+		RedisAddr = defaultRedisAddr
+	}
+	RedisPassword = os.Getenv("REDIS_PASSWORD")
+
+	RedisDB = 0
+	if rawRedisDB := strings.TrimSpace(os.Getenv("REDIS_DB")); rawRedisDB != "" {
+		redisDB, err := strconv.Atoi(rawRedisDB)
+		if err != nil || redisDB < 0 {
+			return fmt.Errorf(`invalid "REDIS_DB": %q`, rawRedisDB)
+		}
+		RedisDB = redisDB
 	}
 
-	OwnerID, _ = strconv.ParseInt(os.Getenv("OWNER_ID"), 10, 64)
-	if OwnerID == 0 {
-		slog.Error(`You need to set the "OWNER_ID" in the .env file!`)
-		os.Exit(1)
+	WeatherAPIKey = strings.TrimSpace(os.Getenv("WEATHER_API_KEY"))
+	if WeatherAPIKey == "" {
+		WeatherAPIKey = defaultWeatherAPIKey
 	}
+
+	return nil
 }
 
 func parseProxyList(raw string) []string {

@@ -40,13 +40,20 @@ func Init() *LastFM {
 	return &LastFM{apiKey: config.LastFMKey}
 }
 
+func (lfm *LastFM) resolvedAPIKey() string {
+	if lfm.apiKey != "" {
+		return lfm.apiKey
+	}
+	return config.LastFMKey
+}
+
 func (lfm *LastFM) GetUser(username string) error {
 	response, err := utils.Request(lastFMAPI, utils.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"method":  "user.getinfo",
 			"user":    username,
-			"api_key": lfm.apiKey,
+			"api_key": lfm.resolvedAPIKey(),
 			"format":  "json",
 		},
 	})
@@ -74,7 +81,7 @@ func (lfm *LastFM) GetRecentTrackAPI(username string) *recentTracks {
 		Query: map[string]string{
 			"method":   "user.getrecenttracks",
 			"user":     username,
-			"api_key":  lfm.apiKey,
+			"api_key":  lfm.resolvedAPIKey(),
 			"limit":    "3",
 			"extended": "1",
 			"format":   "json",
@@ -158,7 +165,7 @@ func (lfm *LastFM) PlayCount(recentTracks *recentTracks, method string) int {
 		Query: map[string]string{
 			"method":  fmt.Sprintf("%s.getinfo", method),
 			"user":    username,
-			"api_key": lfm.apiKey,
+			"api_key": lfm.resolvedAPIKey(),
 			"artist":  artist,
 			method:    methodValue,
 			"format":  "json",
@@ -484,7 +491,7 @@ func (lfm *LastFM) getTop(method, username, period string, limit int) ([]byte, e
 		Query: map[string]string{
 			"method":  method,
 			"user":    username,
-			"api_key": lfm.apiKey,
+			"api_key": lfm.resolvedAPIKey(),
 			"period":  period,
 			"limit":   strconv.Itoa(limit),
 			"format":  "json",
@@ -565,7 +572,7 @@ func (lfm *LastFM) getWeekly(method, username string, from, to int64) ([]byte, e
 		Query: map[string]string{
 			"method":  method,
 			"user":    username,
-			"api_key": lfm.apiKey,
+			"api_key": lfm.resolvedAPIKey(),
 			"from":    strconv.FormatInt(from, 10),
 			"to":      strconv.FormatInt(to, 10),
 			"format":  "json",
@@ -624,7 +631,7 @@ func (lfm *LastFM) GetArtistImage(artistName string) string {
 		Query: map[string]string{
 			"method":  "artist.getinfo",
 			"artist":  artistName,
-			"api_key": lfm.apiKey,
+			"api_key": lfm.resolvedAPIKey(),
 			"format":  "json",
 		},
 	})
@@ -662,7 +669,7 @@ func (lfm *LastFM) GetAlbumImage(artistName, albumName, albumMBID string) string
 
 	query := map[string]string{
 		"method":  "album.getinfo",
-		"api_key": lfm.apiKey,
+		"api_key": lfm.resolvedAPIKey(),
 		"format":  "json",
 	}
 	if albumMBID != "" {

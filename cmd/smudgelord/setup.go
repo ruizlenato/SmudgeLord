@@ -45,7 +45,7 @@ func initializeServices(b *gotgbot.Bot, ctx context.Context, logChatID int64) er
 	}
 	slog.Info("database ready")
 
-	if err := cache.RedisClient("localhost:6379", "", 0); err != nil {
+	if err := cache.RedisClient(config.RedisAddr, config.RedisPassword, config.RedisDB); err != nil {
 		fmt.Println("\033[0;31mRedis cache is currently unavailable.\033[0m")
 		slog.Warn("redis cache unavailable", "error", err)
 	} else {

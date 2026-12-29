@@ -16,11 +16,10 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers/filters/callbackquery"
 
+	"github.com/ruizlenato/smudgelord/internal/config"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
-
-const weatherAPIKey = "8de2d8b3a93542c9a2d8b3a935a2c909"
 
 type weatherSearch struct {
 	Location struct {
@@ -59,7 +58,7 @@ func searchWeather(local, language string) (weatherSearch, error) {
 	response, err := utils.Request("https://api.weather.com/v3/location/search", utils.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
-			"apiKey":   weatherAPIKey,
+			"apiKey":   config.WeatherAPIKey,
 			"query":    local,
 			"language": language,
 			"format":   "json",
@@ -86,7 +85,7 @@ func weatherSearchResult(geocode, language string, i18n func(string, ...map[stri
 	response, err := utils.Request("https://api.weather.com/v3/aggcommon/v3-wx-observations-current;v3-location-point", utils.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
-			"apiKey":   weatherAPIKey,
+			"apiKey":   config.WeatherAPIKey,
 			"geocode":  geocode,
 			"language": language,
 			"units":    i18n("measurement-unit"),
