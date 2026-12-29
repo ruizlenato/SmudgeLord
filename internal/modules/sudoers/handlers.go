@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -45,49 +44,7 @@ type announceFailureReport struct {
 	Failures      []announceFailure `json:"failures"`
 }
 
-var announceState struct {
-	mu            sync.Mutex
-	content       announceContent
-	lang          string
-	broadcastType string
-}
-
-func announceSetContent(content announceContent) {
-	announceState.mu.Lock()
-	defer announceState.mu.Unlock()
-	announceState.content = content
-	announceState.lang = ""
-	announceState.broadcastType = ""
-}
-
-func announceSetLang(lang string) {
-	announceState.mu.Lock()
-	defer announceState.mu.Unlock()
-	announceState.lang = lang
-	announceState.broadcastType = ""
-}
-
-func announceSetType(broadcastType string) {
-	announceState.mu.Lock()
-	defer announceState.mu.Unlock()
-	announceState.broadcastType = broadcastType
-}
-
-func announceReset() {
-	announceState.mu.Lock()
-	defer announceState.mu.Unlock()
-	announceState.content = announceContent{}
-	announceState.lang = ""
-	announceState.broadcastType = ""
-}
-
-func announceSnapshot() (announceContent, string, string) {
-	announceState.mu.Lock()
-	defer announceState.mu.Unlock()
-	return announceState.content, announceState.lang, announceState.broadcastType
-}
-
-func announceLanguageBlocks() []gotgbot.InputRichBlock {
+func announceLanguageBlocks(id string) []gotgbot.InputRichBlock {
 	availableLocales := localization.AvailableLocales()
 	buttons := make([]gotgbot.RichMessageButton, 0, len(availableLocales))
 	for _, locale := range availableLocales {
@@ -100,7 +57,7 @@ func announceLanguageBlocks() []gotgbot.InputRichBlock {
 		languageFlag, _, _ := loaded.FormatMessage("language-flag")
 		languageName, _, _ := loaded.FormatMessage("language-name")
 
-		buttons = append(buttons, utils.RichButton(languageFlag+languageName, "primary", fmt.Sprintf("announce:lang:%s", locale)))
+		buttons = append(buttons, utils.RichButton(languageFlag+languageName, "primary", fmt.Sprintf("announce:lang:%s:%s", locale, id)))
 	}
 
 	blocks := []gotgbot.InputRichBlock{utils.RichParagraph(utils.RichBold("Choose a language:"))}
@@ -111,24 +68,24 @@ func announceLanguageBlocks() []gotgbot.InputRichBlock {
 	return blocks
 }
 
-func announceTypeBlocks() []gotgbot.InputRichBlock {
+func announceTypeBlocks(id string) []gotgbot.InputRichBlock {
 	return []gotgbot.InputRichBlock{
 		utils.RichParagraph(utils.RichBold("Choose broadcast type:")),
-		utils.RichButtons("center", utils.RichButton("Users", "primary", "announce:type:users")),
-		utils.RichButtons("center", utils.RichButton("Groups", "primary", "announce:type:groups")),
-		utils.RichButtons("center", utils.RichButton("All", "primary", "announce:type:all")),
+		utils.RichButtons("center", utils.RichButton("Users", "primary", "announce:type:users:"+id)),
+		utils.RichButtons("center", utils.RichButton("Groups", "primary", "announce:type:groups:"+id)),
+		utils.RichButtons("center", utils.RichButton("All", "primary", "announce:type:all:"+id)),
 	}
 }
 
-func announceConfirmBlocks(content announceContent) []gotgbot.InputRichBlock {
+func announceConfirmBlocks(id string, content announceContent) []gotgbot.InputRichBlock {
 	blocks := make([]gotgbot.InputRichBlock, 0, len(content.blocks)+3)
 	blocks = append(blocks, content.blocks...)
 	blocks = append(blocks,
 		utils.RichDivider(),
 		utils.RichParagraph(utils.RichBold("Do you really want to send this message?")),
 		utils.RichButtons("center",
-			utils.RichButton("Yes", "success", "announce:confirm:yes"),
-			utils.RichButton("No", "danger", "announce:confirm:no"),
+			utils.RichButton("Yes", "success", "announce:confirm:yes:"+id),
+			utils.RichButton("No", "danger", "announce:confirm:no:"+id),
 		),
 	)
 
@@ -373,66 +330,48 @@ func announceHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 			return nil
 		}
 
-		announceSetContent(content)
+		id := beginAnnouncement(message.Chat.Id, content)
 
-		_, _ = b.SendRichMessage(message.Chat.Id, gotgbot.InputRichMessage{Blocks: announceLanguageBlocks()}, &gotgbot.SendRichMessageOpts{
+		_, _ = b.SendRichMessage(message.Chat.Id, gotgbot.InputRichMessage{Blocks: announceLanguageBlocks(id)}, &gotgbot.SendRichMessageOpts{
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: message.MessageId},
 		})
 
 		return nil
 	}
 
-	if strings.HasPrefix(callbackData, "announce:lang:") {
-		announceSetLang(strings.TrimPrefix(callbackData, "announce:lang:"))
-
-		chat := ctx.CallbackQuery.Message.GetChat()
-		msgID := ctx.CallbackQuery.Message.GetMessageId()
-		updateAnnounceMessage(b, chat.Id, msgID, announceTypeBlocks())
+	parts := strings.Split(callbackData, ":")
+	if len(parts) != 4 || parts[0] != "announce" || ctx.CallbackQuery.From.Id != config.OwnerID {
 		return nil
 	}
-
-	if strings.HasPrefix(callbackData, "announce:type:") {
-		announceSetType(strings.TrimPrefix(callbackData, "announce:type:"))
-
-		content, _, _ := announceSnapshot()
-		chat := ctx.CallbackQuery.Message.GetChat()
-		msgID := ctx.CallbackQuery.Message.GetMessageId()
-		updateAnnounceMessage(b, chat.Id, msgID, announceConfirmBlocks(content))
+	action, value, id := parts[1], parts[2], parts[3]
+	if action == "lang" {
+		if _, ok := localization.GetBundle(value); !ok {
+			return nil
+		}
+	}
+	chat := ctx.CallbackQuery.Message.GetChat()
+	msgID := ctx.CallbackQuery.Message.GetMessageId()
+	campaign, ok := advanceAnnouncement(chat.Id, id, action, value)
+	if !ok {
+		_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: "This action has expired."})
 		return nil
 	}
-
-	if callbackData == "announce:confirm:no" {
-		announceReset()
-
-		if ctx.CallbackQuery != nil && ctx.CallbackQuery.Message != nil {
-			chat := ctx.CallbackQuery.Message.GetChat()
-			msgID := ctx.CallbackQuery.Message.GetMessageId()
+	_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, nil)
+	switch action {
+	case "lang":
+		updateAnnounceMessage(b, chat.Id, msgID, announceTypeBlocks(id))
+	case "type":
+		updateAnnounceMessage(b, chat.Id, msgID, announceConfirmBlocks(id, campaign.content))
+	case "confirm":
+		if value == "no" {
 			updateAnnounceMessage(b, chat.Id, msgID, []gotgbot.InputRichBlock{
 				utils.RichParagraph(utils.RichBold("Broadcast canceled.")),
 			})
+			return nil
 		}
-		return nil
+		editAnnounceMessage(b, chat.Id, msgID, announceSendingBlocks())
+		go announceBroadcast(b, chat.Id, msgID, campaign.content, campaign.lang, campaign.broadcastType)
 	}
-
-	content, lang, broadcastType := announceSnapshot()
-	if callbackData != "announce:confirm:yes" || content.text == "" || lang == "" || broadcastType == "" {
-		return nil
-	}
-
-	announceReset()
-
-	if ctx.CallbackQuery == nil || ctx.CallbackQuery.Message == nil {
-		return nil
-	}
-
-	chat := ctx.CallbackQuery.Message.GetChat()
-	msgID := ctx.CallbackQuery.Message.GetMessageId()
-
-	_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: "Sending…"})
-	editAnnounceMessage(b, chat.Id, msgID, announceSendingBlocks())
-
-	go announceBroadcast(b, chat.Id, msgID, content, lang, broadcastType)
-
 	return nil
 }
 
