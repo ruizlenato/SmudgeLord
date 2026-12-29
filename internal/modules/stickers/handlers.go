@@ -208,7 +208,10 @@ func newPackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	_ = syncUserPacks(b, ctx.EffectiveUser.Id)
+	if _, err := syncUserPacks(b, ctx.EffectiveUser.Id); err != nil {
+		sendKangErrorMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, ctx.EffectiveUser.Id, i18n, "Couldn't sync sticker packs", err)
+		return nil
+	}
 
 	count, err := getUserPacksCount(ctx.EffectiveUser.Id)
 	if err != nil {
@@ -456,32 +459,21 @@ func validateUserPacks(b *gotgbot.Bot, userID int64) []ValidatedPack {
 	return validateUserPacksWithSets(b, userID, nil)
 }
 
-func validateUserPacksWithSets(b *gotgbot.Bot, userID int64, knownSets map[string]*gotgbot.StickerSet) []ValidatedPack {
+func validateUserPacksWithSets(b *gotgbot.Bot, userID int64, knownSets map[string]stickerSetLookup) []ValidatedPack {
 	packs, err := getUserPacks(userID)
 	if err != nil || len(packs) == 0 {
 		return nil
 	}
 
-	sets := make([]*gotgbot.StickerSet, len(packs))
-	var wg sync.WaitGroup
-	for i, pack := range packs {
-		if set, ok := knownSets[pack.PackName]; ok {
-			sets[i] = set
-			continue
-		}
-		wg.Add(1)
-		go func(idx int, name string) {
-			defer wg.Done()
-			if set, err := b.GetStickerSet(name, nil); err == nil {
-				sets[idx] = set
-			}
-		}(i, pack.PackName)
-	}
-	wg.Wait()
+	sets := lookupStickerSets(b, stickerPackNames(packs), knownSets)
 
 	valid := make([]ValidatedPack, 0, len(packs))
-	for i, pack := range packs {
-		set := sets[i]
+	for _, pack := range packs {
+		lookup := sets[pack.PackName]
+		if lookup.err != nil {
+			continue
+		}
+		set := lookup.set
 		if set == nil {
 			slog.Debug("Cleaning up stale pack from database", "packName", pack.PackName, "userID", userID)
 			if delErr := deletePackByName(userID, pack.PackName); delErr != nil {
@@ -508,7 +500,7 @@ func myPacksHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if !requirePrivateChat(b, ctx, i18n) {
 		return nil
 	}
-	knownSets := syncUserPacks(b, ctx.EffectiveUser.Id)
+	knownSets, _ := syncUserPacks(b, ctx.EffectiveUser.Id)
 	valid := validateUserPacksWithSets(b, ctx.EffectiveUser.Id, knownSets)
 	if len(valid) == 0 {
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("sticker-no-packs"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}})
@@ -769,35 +761,51 @@ func kangStickerHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("sticker-invalid-media-type"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 		return nil
 	}
-	knownSets := syncUserPacks(b, ctx.EffectiveUser.Id)
-	packs, _ := getUserPacks(ctx.EffectiveUser.Id)
-	if len(packs) == 0 {
-		packName, _ := generateStickerSetName(b, ctx.EffectiveUser.Id, 0)
-		_ = createPack(ctx.EffectiveUser.Id, packName)
-		packs, _ = getUserPacks(ctx.EffectiveUser.Id)
-	}
-	defaultPack, _ := getDefaultPack(ctx.EffectiveUser.Id)
-	if len(packs) > 1 && defaultPack == nil {
-		return showKangPackSelection(b, ctx, packs, knownSets, stickerAction, stickerType, fileID)
-	}
-	target := defaultPack
-	if target == nil && len(packs) > 0 {
-		target = &packs[0]
-	}
-	if target == nil {
+	userID := ctx.EffectiveUser.Id
+	chatID := ctx.EffectiveMessage.Chat.Id
+	messageID := ctx.EffectiveMessage.MessageId
+	knownSets, syncErr := syncUserPacks(b, userID)
+	packs, err := getUserPacks(userID)
+	if err != nil {
+		sendKangErrorMessage(b, chatID, messageID, userID, i18n, "Couldn't get sticker packs", err)
 		return nil
 	}
+	if len(packs) == 0 {
+		if syncErr != nil {
+			sendKangErrorMessage(b, chatID, messageID, userID, i18n, "Couldn't sync sticker packs", syncErr)
+			return nil
+		}
+		names, err := stickerSetCandidates(b, userID)
+		if err != nil {
+			sendKangErrorMessage(b, chatID, messageID, userID, i18n, "Couldn't generate sticker set name", err)
+			return nil
+		}
+		packs = append(packs, StickerPack{UserID: userID, PackName: names[0]})
+	}
+	var target *StickerPack
+	for i := range packs {
+		if packs[i].IsDefault {
+			target = &packs[i]
+			break
+		}
+	}
+	if len(packs) > 1 && target == nil {
+		return showKangPackSelection(b, ctx, packs, knownSets, stickerAction, stickerType, fileID)
+	}
+	if target == nil {
+		target = &packs[0]
+	}
 	return processKangIntoPack(b, i18n, kangTarget{
-		UserID:        ctx.EffectiveUser.Id,
+		UserID:        userID,
 		UserFirstName: ctx.EffectiveUser.FirstName,
 		UserUsername:  ctx.EffectiveUser.Username,
-		ChatID:        ctx.EffectiveMessage.Chat.Id,
-		MessageID:     ctx.EffectiveMessage.MessageId,
+		ChatID:        chatID,
+		MessageID:     messageID,
 		KnownSets:     knownSets,
 	}, *target, stickerAction, stickerType, fileID, extractEmojis(ctx.EffectiveMessage.GetText(), ctx.EffectiveMessage.ReplyToMessage.Sticker)[0])
 }
 
-func showKangPackSelection(b *gotgbot.Bot, ctx *ext.Context, packs []StickerPack, knownSets map[string]*gotgbot.StickerSet, stickerAction, stickerType, fileID string) error {
+func showKangPackSelection(b *gotgbot.Bot, ctx *ext.Context, packs []StickerPack, knownSets map[string]stickerSetLookup, stickerAction, stickerType, fileID string) error {
 	if ctx.EffectiveMessage == nil || ctx.EffectiveUser == nil {
 		return nil
 	}
@@ -806,26 +814,11 @@ func showKangPackSelection(b *gotgbot.Bot, ctx *ext.Context, packs []StickerPack
 	var text strings.Builder
 	text.WriteString(i18n("sticker-select-pack", map[string]any{"userName": nameTitle}))
 	text.WriteString("\n")
-	sets := make([]*gotgbot.StickerSet, len(packs))
-	var wg sync.WaitGroup
-	for i, pack := range packs {
-		if set, ok := knownSets[pack.PackName]; ok {
-			sets[i] = set
-			continue
-		}
-		wg.Add(1)
-		go func(idx int, name string) {
-			defer wg.Done()
-			if set, err := b.GetStickerSet(name, nil); err == nil {
-				sets[idx] = set
-			}
-		}(i, pack.PackName)
-	}
-	wg.Wait()
+	sets := lookupStickerSets(b, stickerPackNames(packs), knownSets)
 
 	buttons := make([][]gotgbot.InlineKeyboardButton, 0, len(packs))
 	for i, pack := range packs {
-		set := sets[i]
+		set := sets[pack.PackName].set
 		if set == nil {
 			continue
 		}
@@ -906,10 +899,17 @@ type kangTarget struct {
 	ChatID        int64
 	MessageID     int64
 	CallbackQuery *gotgbot.CallbackQuery
-	KnownSets     map[string]*gotgbot.StickerSet
+	KnownSets     map[string]stickerSetLookup
 }
 
 func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) string, target kangTarget, pack StickerPack, stickerAction, stickerType, fileID, emoji string) error {
+	lookup := lookupStickerSet(b, pack.PackName, target.KnownSets)
+	if lookup.err != nil {
+		sendKangErrorMessage(b, target.ChatID, target.MessageID, target.UserID, i18n, "Couldn't get sticker set", lookup.err)
+		return nil
+	}
+	set := lookup.set
+
 	var statusMsgID int64
 	if target.CallbackQuery == nil {
 		statusMsg, _ := b.SendMessage(target.ChatID, i18n("stealing-sticker"), &gotgbot.SendMessageOpts{
@@ -932,10 +932,6 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 		}
 		sendKangErrorMessage(b, target.ChatID, target.MessageID, target.UserID, i18n, "Couldn't upload sticker file", err)
 		return nil
-	}
-	set := target.KnownSets[pack.PackName]
-	if set == nil {
-		set, _ = b.GetStickerSet(pack.PackName, nil)
 	}
 	if set == nil {
 		title := generateStickerSetTitle(target.UserFirstName, target.UserUsername, 0)
@@ -976,6 +972,11 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 			}
 			sendKangErrorMessage(b, target.ChatID, target.MessageID, target.UserID, i18n, "Couldn't add sticker to set", err)
 			return nil
+		}
+	}
+	if pack.ID == 0 {
+		if err := createPack(target.UserID, pack.PackName); err != nil {
+			slog.Error("Couldn't save pack to database", "error", err)
 		}
 	}
 	text := i18n("sticker-stoled", map[string]any{"emoji": utils.EscapeHTML(emoji)})
@@ -1034,6 +1035,10 @@ func createNewPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	var kd KangData
 	if err := json.Unmarshal([]byte(payload), &kd); err != nil {
 		answerKangErrorCallback(b, ctx.CallbackQuery.Id, userID, i18n, "Couldn't decode full-pack kang data", err)
+		return nil
+	}
+	if _, err := syncUserPacks(b, userID); err != nil {
+		answerKangErrorCallback(b, ctx.CallbackQuery.Id, userID, i18n, "Couldn't sync sticker packs", err)
 		return nil
 	}
 	count, err := getUserPacksCount(userID)
@@ -1261,127 +1266,63 @@ func getStickerHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	return nil
 }
 
-func generateStickerSetName(b *gotgbot.Bot, userID int64, packNum int) (string, error) {
-	botInfo := b.User
-	if botInfo.Username == "" {
-		if info, err := b.GetMe(nil); err == nil {
-			botInfo = *info
-		}
-	}
-	shortNamePrefix := "a_"
-	if packNum > 0 {
-		shortNamePrefix = fmt.Sprintf("a_%d_", packNum)
-	}
-	shortNameSuffix := fmt.Sprintf("%d_by_%s", userID, botInfo.Username)
-	return shortNamePrefix + shortNameSuffix, nil
-}
-
-func generateUniqueStickerSetName(b *gotgbot.Bot, userID int64) (string, error) {
-	botInfo := b.User
-	if botInfo.Username == "" {
-		if info, err := b.GetMe(nil); err == nil {
-			botInfo = *info
-		}
-	}
-
-	for i := 0; i <= maxPacks; i++ {
-		packName := fmt.Sprintf("a_%d_%d_by_%s", i, userID, botInfo.Username)
-
-		existsInDB, _ := packExists(userID, packName)
-		if existsInDB {
-			if _, err := b.GetStickerSet(packName, nil); err == nil {
-				continue
-			}
-			return packName, nil
-		}
-
-		if _, err := b.GetStickerSet(packName, nil); err != nil {
-			return packName, nil
-		}
-	}
-
-	defaultPackName := fmt.Sprintf("a_%d_by_%s", userID, botInfo.Username)
-	existsInDB, _ := packExists(userID, defaultPackName)
-	if !existsInDB {
-		if _, err := b.GetStickerSet(defaultPackName, nil); err != nil {
-			return defaultPackName, nil
-		}
-	}
-
-	return "", errNoStickerSetName
-}
-
-func syncUserPacks(b *gotgbot.Bot, userID int64) map[string]*gotgbot.StickerSet {
+func syncUserPacks(b *gotgbot.Bot, userID int64) (map[string]stickerSetLookup, error) {
 	now := time.Now()
 	packSyncMu.Lock()
 	if syncedAt, ok := packSyncedAt[userID]; ok && now.Sub(syncedAt) < packSyncTTL {
 		packSyncMu.Unlock()
-		return nil
+		return nil, nil
 	}
 	packSyncMu.Unlock()
 
-	botInfo := b.User
-	if botInfo.Username == "" {
-		if info, err := b.GetMe(nil); err == nil {
-			botInfo = *info
+	dbPacks, err := getUserPacks(userID)
+	if err != nil {
+		return nil, err
+	}
+	packNames, syncErr := stickerSetCandidates(b, userID)
+	names := stickerPackNames(dbPacks)
+	dbPackSet := make(map[string]struct{}, len(dbPacks))
+	for _, name := range names {
+		dbPackSet[name] = struct{}{}
+	}
+	for _, name := range packNames {
+		if _, exists := dbPackSet[name]; !exists {
+			names = append(names, name)
 		}
 	}
-	suffix := fmt.Sprintf("%d_by_%s", userID, botInfo.Username)
-	packNames := make([]string, 0, maxPacks+1)
-	packNames = append(packNames, "a_"+suffix)
-	for i := 0; i < maxPacks; i++ {
-		packNames = append(packNames, fmt.Sprintf("a_%d_%s", i, suffix))
-	}
-
-	dbPacks, _ := getUserPacks(userID)
-	dbPackSet := make(map[string]struct{}, len(dbPacks))
-	for _, pack := range dbPacks {
-		dbPackSet[pack.PackName] = struct{}{}
-	}
-
-	knownSets := make(map[string]*gotgbot.StickerSet, len(dbPacks))
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-
-	for _, pack := range dbPacks {
-		wg.Add(1)
-		go func(name string) {
-			defer wg.Done()
-			set, err := b.GetStickerSet(name, nil)
-			if err != nil || set == nil {
-				slog.Debug("Cleaning up stale pack from database", "packName", name, "userID", userID)
-				_ = deletePackByName(userID, name)
-				return
+	knownSets := lookupStickerSets(b, names, nil)
+	count := len(dbPacks)
+	for _, name := range names {
+		lookup := knownSets[name]
+		if lookup.err != nil {
+			if syncErr == nil {
+				syncErr = lookup.err
 			}
-			mu.Lock()
-			knownSets[name] = set
-			mu.Unlock()
-		}(pack.PackName)
-	}
-
-	for _, packName := range packNames {
-		if _, exists := dbPackSet[packName]; exists {
 			continue
 		}
-		wg.Add(1)
-		go func(name string) {
-			defer wg.Done()
-			set, err := b.GetStickerSet(name, nil)
-			if err != nil || set == nil {
-				return
+		if _, exists := dbPackSet[name]; exists {
+			if lookup.set == nil {
+				if err := deletePackByName(userID, name); err != nil {
+					if syncErr == nil {
+						syncErr = err
+					}
+				} else {
+					count--
+				}
 			}
-			mu.Lock()
-			knownSets[name] = set
+		} else if lookup.set != nil && count < maxPacks {
 			if err := createPack(userID, name); err != nil {
-				slog.Debug("Failed to save discovered pack to database", "PackName", name, "Error", err)
+				if syncErr == nil {
+					syncErr = err
+				}
 			} else {
-				slog.Debug("Discovered and saved existing pack", "PackName", name)
+				count++
 			}
-			mu.Unlock()
-		}(packName)
+		}
 	}
-
-	wg.Wait()
+	if syncErr != nil {
+		return knownSets, syncErr
+	}
 
 	packSyncMu.Lock()
 	if len(packSyncedAt) >= maxPackSyncEntries {
@@ -1397,7 +1338,7 @@ func syncUserPacks(b *gotgbot.Bot, userID int64) map[string]*gotgbot.StickerSet 
 	packSyncedAt[userID] = time.Now()
 	packSyncMu.Unlock()
 
-	return knownSets
+	return knownSets, nil
 }
 
 func generateStickerSetTitle(firstName, username string, packNum int) string {

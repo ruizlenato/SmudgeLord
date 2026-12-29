@@ -1,7 +1,6 @@
 package stickers
 
 import (
-	"database/sql"
 	"errors"
 
 	"github.com/ruizlenato/smudgelord/internal/database"
@@ -46,35 +45,22 @@ func getUserPacksCount(userID int64) (int, error) {
 	return count, err
 }
 
-func getDefaultPack(userID int64) (*StickerPack, error) {
-	var pack StickerPack
-	err := database.DB.QueryRow(
-		"SELECT id, user_id, pack_name, is_default FROM sticker_packs WHERE user_id = ? AND is_default = 1",
-		userID,
-	).Scan(&pack.ID, &pack.UserID, &pack.PackName, &pack.IsDefault)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &pack, nil
-}
-
 func createPack(userID int64, packName string) error {
-	count, err := getUserPacksCount(userID)
+	result, err := database.DB.Exec(
+		"INSERT INTO sticker_packs (user_id, pack_name, is_default) SELECT ?, ?, 0 WHERE (SELECT COUNT(*) FROM sticker_packs WHERE user_id = ?) < ?",
+		userID, packName, userID, maxPacks,
+	)
 	if err != nil {
 		return err
 	}
-	if count >= maxPacks {
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
 		return errors.New("max packs reached")
 	}
-
-	_, err = database.DB.Exec(
-		"INSERT INTO sticker_packs (user_id, pack_name, is_default) VALUES (?, ?, 0)",
-		userID, packName,
-	)
-	return err
+	return nil
 }
 
 func clearDefaultPack(userID int64) error {
@@ -117,15 +103,6 @@ func deletePack(userID int64, packID int64) error {
 	}
 
 	return nil
-}
-
-func packExists(userID int64, packName string) (bool, error) {
-	var exists bool
-	err := database.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM sticker_packs WHERE user_id = ? AND pack_name = ?)", userID, packName).Scan(&exists)
-	if err != nil {
-		return false, err
-	}
-	return exists, nil
 }
 
 func deletePackByName(userID int64, packName string) error {
