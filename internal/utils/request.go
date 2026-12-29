@@ -281,7 +281,6 @@ func (r *RetryCaller) RequestContext(ctx context.Context, rawURL string, params 
 				wait = min(retryAfter, retryAfterCap)
 			}
 			if resp.Body != nil {
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 				_ = resp.Body.Close()
 			}
 			if waitErr := sleepWithContext(ctx, wait); waitErr != nil {
