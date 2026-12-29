@@ -305,37 +305,7 @@ func (h *Handler) handleCarousel(post Post) ([]gotgbot.InputMedia, func()) {
 			return &gotgbot.InputMediaPhoto{Media: downloader.InputFileFromReader(filename, stream)}, cleanup, nil
 		}
 
-		stream, cleanup, err := downloader.FetchStreamFromURL(threadsMedia.VideoVersions[0].URL)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		videoMedia := &gotgbot.InputMediaVideo{
-			Media:             downloader.InputFileFromReader(filename, stream),
-			Width:             int64(threadsMedia.OriginalWidth),
-			Height:            int64(threadsMedia.OriginalHeight),
-			SupportsStreaming: true,
-		}
-		if len(threadsMedia.ImageVersions.Candidates) > 0 {
-			thumbnail, thumbErr := downloader.FetchBytesFromURL(threadsMedia.ImageVersions.Candidates[0].URL)
-			if thumbErr != nil {
-				if cleanup != nil {
-					cleanup()
-				}
-				return nil, nil, thumbErr
-			}
-			if thumbnail != nil {
-				if thumbnailBytes, resizeErr := utils.ResizeThumbnail(thumbnail); resizeErr != nil {
-					slog.Info("Failed to resize thumbnail",
-						"Post Info", []string{h.username, h.postID},
-						"Error", resizeErr.Error())
-				} else if len(thumbnailBytes) > 0 {
-					videoMedia.Thumbnail = downloader.InputFileFromBytes(filename, thumbnailBytes)
-				}
-			}
-		}
-
-		return videoMedia, cleanup, nil
+		return h.downloadVideo(filename, threadsMedia.VideoVersions[0].URL, threadsMedia.OriginalWidth, threadsMedia.OriginalHeight, threadsMedia.ImageVersions.Candidates)
 	})
 
 	var cleanups []func()
@@ -374,7 +344,7 @@ func (h *Handler) handleVideo(post Post) ([]gotgbot.InputMedia, func()) {
 		return nil, nil
 	}
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Threads_%s_%s", h.username, h.postID))
-	file, cleanup, err := downloader.FetchStreamFromURL(post.VideoVersions[0].URL)
+	video, cleanup, err := h.downloadVideo(filename, post.VideoVersions[0].URL, post.OriginalWidth, post.OriginalHeight, post.ImageVersions.Candidates)
 	if err != nil {
 		slog.Error("Failed to download video",
 			"Post Info", []string{h.username, h.postID},
@@ -382,36 +352,48 @@ func (h *Handler) handleVideo(post Post) ([]gotgbot.InputMedia, func()) {
 		return nil, nil
 	}
 
-	videoMedia := &gotgbot.InputMediaVideo{
-		Media:             downloader.InputFileFromReader(filename, file),
-		Width:             int64(post.OriginalWidth),
-		Height:            int64(post.OriginalHeight),
+	return []gotgbot.InputMedia{video}, cleanup
+}
+
+func (h *Handler) downloadVideo(filename, videoURL string, width, height int, candidates []ImageCandidate) (gotgbot.InputMedia, func(), error) {
+	stream, cleanup, err := downloader.FetchStreamFromURL(videoURL)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return &gotgbot.InputMediaVideo{
+		Media:             downloader.InputFileFromReader(filename, stream),
+		Thumbnail:         h.downloadVideoThumbnail(filename, candidates),
+		Width:             int64(width),
+		Height:            int64(height),
 		SupportsStreaming: true,
+	}, cleanup, nil
+}
+
+func (h *Handler) downloadVideoThumbnail(filename string, candidates []ImageCandidate) gotgbot.InputFile {
+	if len(candidates) == 0 {
+		return nil
 	}
 
-	if len(post.ImageVersions.Candidates) > 0 {
-		thumbnail, err := downloader.FetchBytesFromURL(post.ImageVersions.Candidates[0].URL)
-		if err != nil {
-			if cleanup != nil {
-				cleanup()
-			}
-			slog.Error("Failed to download thumbnail",
-				"Post Info", []string{h.username, h.postID},
-				"Error", err.Error())
-			return nil, nil
-		}
-
-		resized, err := utils.ResizeThumbnail(thumbnail)
-		if err != nil {
-			slog.Info("Failed to resize thumbnail",
-				"Post Info", []string{h.username, h.postID},
-				"Error", err.Error())
-		} else if len(resized) > 0 {
-			videoMedia.Thumbnail = downloader.InputFileFromBytes(filename, resized)
-		}
+	thumbnail, err := downloader.FetchBytesFromURL(candidates[0].URL)
+	if err != nil {
+		slog.Info("Failed to download thumbnail",
+			"Post Info", []string{h.username, h.postID},
+			"Error", err.Error())
+		return nil
 	}
 
-	return []gotgbot.InputMedia{videoMedia}, cleanup
+	resized, err := utils.ResizeThumbnail(thumbnail)
+	if err != nil {
+		slog.Info("Failed to resize thumbnail",
+			"Post Info", []string{h.username, h.postID},
+			"Error", err.Error())
+		return nil
+	}
+	if len(resized) == 0 {
+		return nil
+	}
+	return downloader.InputFileFromBytes(filename, resized)
 }
 
 func (h *Handler) handleImage(post Post) ([]gotgbot.InputMedia, func()) {
