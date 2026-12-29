@@ -3,14 +3,13 @@ package medias
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 
-	"github.com/ruizlenato/smudgelord/internal/utils"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 )
 
 const (
@@ -69,7 +68,7 @@ func chatMembershipVerified(chatID int64) bool {
 }
 
 func canPostInChat(b *gotgbot.Bot, chat *gotgbot.Chat) bool {
-	if b == nil || b.User.Id == 0 || chat == nil || !utils.IsGroupLikeChat(chat.Type) {
+	if b == nil || b.User.Id == 0 || chat == nil || !telegram.IsGroupLikeChat(chat.Type) {
 		return true
 	}
 	if isChatUnavailable(chat.Id) {
@@ -147,11 +146,7 @@ func myChatMemberHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func isChatUnavailableError(err error) bool {
-	if err == nil {
-		return false
-	}
-	errMsg := strings.ToLower(err.Error())
-	unavailableErrors := []string{
+	return telegram.ErrorContains(err,
 		"bot was kicked",
 		"bot is not a member",
 		"bot was blocked by the user",
@@ -160,13 +155,5 @@ func isChatUnavailableError(err error) bool {
 		"chat_write_forbidden",
 		"have no rights to send",
 		"user is deactivated",
-	}
-
-	for _, expected := range unavailableErrors {
-		if strings.Contains(errMsg, expected) {
-			return true
-		}
-	}
-
-	return false
+	)
 }

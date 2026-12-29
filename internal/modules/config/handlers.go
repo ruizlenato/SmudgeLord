@@ -14,32 +14,9 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/database"
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
-
-func isGroup(ctx *ext.Context) bool {
-	return ctx.EffectiveChat != nil && (ctx.EffectiveChat.Type == gotgbot.ChatTypeGroup || ctx.EffectiveChat.Type == gotgbot.ChatTypeSupergroup)
-}
-
-func isGroupAdmin(b *gotgbot.Bot, chatID, userID int64, sender *gotgbot.Sender) bool {
-	if sender != nil && sender.IsAnonymousAdmin() {
-		return true
-	}
-	if userID == 0 {
-		return false
-	}
-	member, err := b.GetChatMember(chatID, userID, nil)
-	if err != nil {
-		slog.Info("Couldn't check chat member admin status", "ChatID", chatID, "UserID", userID, "Error", err.Error())
-		return false
-	}
-	switch member.GetStatus() {
-	case gotgbot.ChatMemberStatusCreator, gotgbot.ChatMemberStatusAdministrator:
-		return true
-	default:
-		return false
-	}
-}
 
 func sendEphemeralNotice(b *gotgbot.Bot, ctx *ext.Context, text string) {
 	opts := &gotgbot.SendMessageOpts{
@@ -63,7 +40,7 @@ func requireGroupAdminMessage(b *gotgbot.Bot, ctx *ext.Context) bool {
 	if ctx.EffectiveMessage.From != nil {
 		userID = ctx.EffectiveMessage.From.Id
 	}
-	if isGroupAdmin(b, ctx.EffectiveChat.Id, userID, ctx.EffectiveSender) {
+	if telegram.IsGroupAdmin(b, ctx.EffectiveChat.Id, userID, ctx.EffectiveSender) {
 		return true
 	}
 	i18n := localization.Get(ctx)
@@ -72,10 +49,10 @@ func requireGroupAdminMessage(b *gotgbot.Bot, ctx *ext.Context) bool {
 }
 
 func requireGroupAdminCallback(b *gotgbot.Bot, ctx *ext.Context, chat gotgbot.Chat) bool {
-	if !utils.IsGroupLikeChat(chat.Type) {
+	if !telegram.IsGroupLikeChat(chat.Type) {
 		return true
 	}
-	if isGroupAdmin(b, chat.Id, ctx.CallbackQuery.From.Id, nil) {
+	if telegram.IsGroupAdmin(b, chat.Id, ctx.CallbackQuery.From.Id, nil) {
 		return true
 	}
 	i18n := localization.Get(ctx)
@@ -90,7 +67,7 @@ func disableableHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil {
 		return nil
 	}
-	if !isGroup(ctx) {
+	if !telegram.IsGroupChat(ctx.EffectiveChat) {
 		i18n := localization.Get(ctx)
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("only-groups"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 		return nil
@@ -120,7 +97,7 @@ func disableHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil {
 		return nil
 	}
-	if !isGroup(ctx) {
+	if !telegram.IsGroupChat(ctx.EffectiveChat) {
 		i18n := localization.Get(ctx)
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("only-groups"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 		return nil
@@ -164,7 +141,7 @@ func enableHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil {
 		return nil
 	}
-	if !isGroup(ctx) {
+	if !telegram.IsGroupChat(ctx.EffectiveChat) {
 		i18n := localization.Get(ctx)
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("only-groups"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 		return nil
@@ -203,7 +180,7 @@ func disabledHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil {
 		return nil
 	}
-	if !isGroup(ctx) {
+	if !telegram.IsGroupChat(ctx.EffectiveChat) {
 		i18n := localization.Get(ctx)
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("only-groups"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 		return nil
@@ -277,17 +254,18 @@ func setLanguageCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	lang := strings.ReplaceAll(ctx.CallbackQuery.Data, "setLang ", "")
 
 	dbQuery := "UPDATE chats SET language = ? WHERE id = ?;"
-	if chat.Type == gotgbot.ChatTypePrivate {
+	isPrivate := telegram.IsPrivateChat(&chat)
+	if isPrivate {
 		dbQuery = "UPDATE users SET language = ? WHERE id = ?;"
 	}
 	if _, err := database.DB.Exec(dbQuery, lang, chat.Id); err != nil {
 		slog.Error("Couldn't update language", "ChatID", chat.Id, "Error", err.Error())
 	} else {
-		localization.SetCachedLanguage(chat.Id, chat.Type != gotgbot.ChatTypePrivate, lang)
+		localization.SetCachedLanguage(chat.Id, !isPrivate, lang)
 	}
 
 	buttons := make([][]gotgbot.InlineKeyboardButton, 0, 1)
-	if chat.Type == gotgbot.ChatTypePrivate {
+	if isPrivate {
 		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: i18n("back-button"), CallbackData: "start"}})
 	} else {
 		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: i18n("back-button"), CallbackData: "config"}})
@@ -315,7 +293,7 @@ func configHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil {
 		return nil
 	}
-	if !isGroup(ctx) {
+	if !telegram.IsGroupChat(ctx.EffectiveChat) {
 		i18n := localization.Get(ctx)
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("only-groups"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 		return nil

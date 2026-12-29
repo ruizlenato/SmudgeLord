@@ -17,6 +17,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/modules/medias"
 	"github.com/ruizlenato/smudgelord/internal/modules/misc"
 	"github.com/ruizlenato/smudgelord/internal/modules/referral"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -49,7 +50,7 @@ func startHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		}
 	}
 
-	if ctx.EffectiveMessage.Chat.Type == gotgbot.ChatTypeGroup || ctx.EffectiveMessage.Chat.Type == gotgbot.ChatTypeSupergroup {
+	if telegram.IsGroupChat(&ctx.EffectiveMessage.Chat) {
 		_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("start-message-group", map[string]any{"botName": html.EscapeString(botUser.FirstName)}), &gotgbot.SendMessageOpts{
 			ParseMode:       gotgbot.ParseModeHTML,
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
@@ -110,7 +111,7 @@ func privacyHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	i18n := localization.Get(ctx)
 	botUser := b.User
 
-	if ctx.EffectiveMessage.Chat.Type == gotgbot.ChatTypeGroup || ctx.EffectiveMessage.Chat.Type == gotgbot.ChatTypeSupergroup {
+	if telegram.IsGroupChat(&ctx.EffectiveMessage.Chat) {
 		_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("privacy-policy-group"), &gotgbot.SendMessageOpts{
 			ParseMode:       gotgbot.ParseModeHTML,
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},

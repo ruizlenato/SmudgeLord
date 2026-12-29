@@ -16,6 +16,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/youtube"
 	"github.com/ruizlenato/smudgelord/internal/modules/referral"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -105,7 +106,7 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	requestedUser, _ := strconv.Atoi(data[5])
-	if ctx.CallbackQuery.From.Id != int64(requestedUser) {
+	if !telegram.IsCallbackOwner(ctx.CallbackQuery, int64(requestedUser)) {
 		_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n("denied-button-alert"), ShowAlert: true})
 		return nil
 	}
@@ -158,7 +159,7 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	var sent *gotgbot.Message
 	switch data[0] {
 	case "_aud":
-		waitForMediaSendSlot(chat.Id, utils.IsGroupLikeChat(chat.Type), 1)
+		waitForMediaSendSlot(chat.Id, telegram.IsGroupLikeChat(chat.Type), 1)
 		waitForGlobalSlot()
 		sent, err = b.SendAudioWithContext(context.Background(), chat.Id, gotgbot.InputFileByReader(filename, mediaFile), &gotgbot.SendAudioOpts{
 			Caption:         caption,
@@ -169,7 +170,7 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: replyToMessageID},
 		})
 	case "_vid":
-		waitForMediaSendSlot(chat.Id, utils.IsGroupLikeChat(chat.Type), 1)
+		waitForMediaSendSlot(chat.Id, telegram.IsGroupLikeChat(chat.Type), 1)
 		waitForGlobalSlot()
 		sent, err = b.SendVideoWithContext(context.Background(), chat.Id, gotgbot.InputFileByReader(filename, mediaFile), &gotgbot.SendVideoOpts{
 			Caption:           caption,
@@ -221,7 +222,7 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	requestedUser, _ := strconv.Atoi(data[3])
-	if requestedUser == 0 || ctx.CallbackQuery.From.Id != int64(requestedUser) {
+	if requestedUser == 0 || !telegram.IsCallbackOwner(ctx.CallbackQuery, int64(requestedUser)) {
 		_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
 			Text: i18n("denied-button-alert"), ShowAlert: true,
 		})
@@ -329,11 +330,11 @@ func trySendCachedYoutubeMedia(ctx *ext.Context, b *gotgbot.Bot, data []string, 
 	reply := &gotgbot.ReplyParameters{MessageId: replyToMessageID}
 	switch data[0] {
 	case "_aud":
-		waitForMediaSendSlot(chat.Id, utils.IsGroupLikeChat(chat.Type), 1)
+		waitForMediaSendSlot(chat.Id, telegram.IsGroupLikeChat(chat.Type), 1)
 		waitForGlobalSlot()
 		_, err = b.SendAudioWithContext(context.Background(), chat.Id, gotgbot.InputFileByID(fileID), &gotgbot.SendAudioOpts{Caption: caption, ParseMode: gotgbot.ParseModeHTML, ReplyParameters: reply})
 	case "_vid":
-		waitForMediaSendSlot(chat.Id, utils.IsGroupLikeChat(chat.Type), 1)
+		waitForMediaSendSlot(chat.Id, telegram.IsGroupLikeChat(chat.Type), 1)
 		waitForGlobalSlot()
 		_, err = b.SendVideoWithContext(context.Background(), chat.Id, gotgbot.InputFileByID(fileID), &gotgbot.SendVideoOpts{Caption: caption, ParseMode: gotgbot.ParseModeHTML, ReplyParameters: reply})
 	}

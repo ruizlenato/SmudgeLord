@@ -18,29 +18,17 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
-	"github.com/ruizlenato/smudgelord/internal/utils"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 )
 
 func isIgnorableMediaSendError(err error) bool {
-	if err == nil {
-		return false
-	}
-	errMsg := strings.ToLower(err.Error())
-	ignorableErrors := []string{
+	return telegram.ErrorContains(err,
 		"not enough rights to send videos to the chat",
 		"not enough rights to send photos to the chat",
 		"message to be replied not found",
 		"topic_closed",
 		"topic_deleted",
-	}
-
-	for _, expected := range ignorableErrors {
-		if strings.Contains(errMsg, expected) {
-			return true
-		}
-	}
-
-	return false
+	)
 }
 
 func isTransientNetworkError(err error) bool {
@@ -124,7 +112,7 @@ func sendWithReusableMedia[T any](
 	send func(T) ([]gotgbot.Message, error),
 ) ([]gotgbot.Message, error) {
 	wait := func() {
-		waitForMediaSendSlot(msg.Chat.Id, utils.IsGroupLikeChat(msg.Chat.Type), cost)
+		waitForMediaSendSlot(msg.Chat.Id, telegram.IsGroupLikeChat(msg.Chat.Type), cost)
 		waitForGlobalSlot()
 	}
 	chatAction := func() {
@@ -141,7 +129,7 @@ func sendWithReusableMedia[T any](
 	}
 	if available {
 		sent, err := send(reused)
-		if len(sent) > 0 || !isRejectedFileID(err) {
+		if len(sent) > 0 || !telegram.IsRejectedFileID(err) {
 			return sent, err
 		}
 		wait()
@@ -150,19 +138,6 @@ func sendWithReusableMedia[T any](
 		}
 	}
 	return send(original)
-}
-
-func isRejectedFileID(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "wrong file identifier") ||
-		strings.Contains(message, "wrong remote file identifier") ||
-		strings.Contains(message, "invalid file id") ||
-		strings.Contains(message, "file_id_invalid") ||
-		strings.Contains(message, "file_reference_expired") ||
-		strings.Contains(message, "file reference expired")
 }
 
 func sendMediaBatch(
@@ -269,7 +244,7 @@ func truncateArticleHTML(s string) string {
 }
 
 func deleteLinkMessageIfEnabled(b *gotgbot.Bot, chat gotgbot.Chat, messageID int64) {
-	if messageID <= 0 || !utils.IsGroupLikeChat(chat.Type) || !getMediasDeleteLink(chat.Id) {
+	if messageID <= 0 || !telegram.IsGroupLikeChat(chat.Type) || !getMediasDeleteLink(chat.Id) {
 		return
 	}
 	if _, err := b.DeleteMessageWithContext(context.Background(), chat.Id, messageID, nil); err != nil {
@@ -286,7 +261,7 @@ func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo do
 	var sent []gotgbot.Message
 	expected := len(postInfo.Medias)
 	sentAsArticle := false
-	if msg.Chat.Type != gotgbot.ChatTypePrivate && !getMediasCaption(msg.Chat.Id) {
+	if !telegram.IsPrivateChat(&msg.Chat) && !getMediasCaption(msg.Chat.Id) {
 		text := i18n("open-link", map[string]any{"service": postInfo.Service})
 		delivery.Caption = fmt.Sprintf("<a href='%s'>🔗 %s</a>", html.EscapeString(url), html.EscapeString(text))
 	} else if postInfo.Article != nil {
@@ -362,7 +337,7 @@ func (f *downloadFlight) sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, post
 			if len(sent) > 0 {
 				break
 			}
-			if retryAfter, isFlood := parseFloodWaitError(err); isFlood {
+			if retryAfter, isFlood := telegram.ParseFloodWaitText(err); isFlood {
 				handleFloodWait(ctx.EffectiveMessage.Chat.Id, retryAfter)
 				if attempt < maxSendRetries && rewindMediaBatch(batch.Medias) {
 					continue

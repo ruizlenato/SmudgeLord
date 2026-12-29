@@ -14,6 +14,7 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/modules/referral"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -31,7 +32,7 @@ func checkAFKMessage(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	if (messageData.Chat.Type != gotgbot.ChatTypeGroup && messageData.Chat.Type != gotgbot.ChatTypeSupergroup) ||
+	if !telegram.IsGroupChat(&messageData.Chat) ||
 		afkPrefixRegex.MatchString(messageData.GetText()) {
 		return nil
 	}

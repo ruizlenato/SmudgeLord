@@ -2,9 +2,6 @@ package medias
 
 import (
 	"log/slog"
-	"regexp"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -24,9 +21,8 @@ type globalRateLimiter struct {
 }
 
 var (
-	globalLimiter       = &globalRateLimiter{}
-	floodWaitRetryRegex = regexp.MustCompile(`retry after (\d+)`)
-	sleepFunc           = time.Sleep
+	globalLimiter = &globalRateLimiter{}
+	sleepFunc     = time.Sleep
 )
 
 func waitForGlobalSlot() {
@@ -42,25 +38,6 @@ func waitForGlobalSlot() {
 	if wait := sendAt.Sub(now); wait > 0 {
 		time.Sleep(wait)
 	}
-}
-
-func parseFloodWaitError(err error) (int, bool) {
-	if err == nil {
-		return 0, false
-	}
-	errMsg := err.Error()
-	if !strings.Contains(strings.ToLower(errMsg), "too many requests") {
-		return 0, false
-	}
-	matches := floodWaitRetryRegex.FindStringSubmatch(errMsg)
-	if len(matches) < 2 {
-		return 0, false
-	}
-	retryAfter, parseErr := strconv.Atoi(matches[1])
-	if parseErr != nil {
-		return 0, false
-	}
-	return retryAfter, true
 }
 
 type chatSendState struct {

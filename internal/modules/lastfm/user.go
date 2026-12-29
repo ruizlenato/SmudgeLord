@@ -13,6 +13,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils/conversation"
 )
 
@@ -25,7 +26,7 @@ func setUserHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	if ctx.EffectiveMessage.Chat.Type != gotgbot.ChatTypePrivate {
+	if !telegram.IsPrivateChat(&ctx.EffectiveMessage.Chat) {
 		i18n := localization.Get(ctx)
 		opts := &gotgbot.SendMessageOpts{
 			ParseMode:       gotgbot.ParseModeHTML,

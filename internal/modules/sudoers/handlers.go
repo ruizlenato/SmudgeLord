@@ -13,6 +13,7 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/config"
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -93,7 +94,7 @@ func announceHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	if (ctx.EffectiveUser == nil || ctx.EffectiveUser.Id != config.OwnerID) &&
-		(ctx.CallbackQuery == nil || ctx.CallbackQuery.From.Id != config.OwnerID) {
+		!telegram.IsCallbackOwner(ctx.CallbackQuery, config.OwnerID) {
 		return nil
 	}
 
@@ -122,7 +123,7 @@ func announceHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	parts := strings.Split(callbackData, ":")
-	if len(parts) != 4 || parts[0] != "announce" || ctx.CallbackQuery.From.Id != config.OwnerID {
+	if len(parts) != 4 || parts[0] != "announce" || !telegram.IsCallbackOwner(ctx.CallbackQuery, config.OwnerID) {
 		return nil
 	}
 	action, value, id := parts[1], parts[2], parts[3]

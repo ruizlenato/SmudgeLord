@@ -12,6 +12,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/modules/referral"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -39,7 +40,7 @@ func noMediaSupportKeyboard(i18n func(string, ...map[string]any) string) gotgbot
 }
 
 func ephemeralParams(ctx *ext.Context) *gotgbot.EphemeralMessageParameters {
-	if !utils.IsGroupLikeChat(ctx.EffectiveMessage.Chat.Type) || ctx.EffectiveMessage.From == nil {
+	if !telegram.IsGroupLikeChat(ctx.EffectiveMessage.Chat.Type) || ctx.EffectiveMessage.From == nil {
 		return nil
 	}
 	return &gotgbot.EphemeralMessageParameters{ReceiverUserId: ctx.EffectiveMessage.From.Id}
@@ -133,7 +134,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 			return
 		}
 		if postInfo.Unavailable {
-			if utils.IsGroupLikeChat(chatType) && postInfo.UnavailableReason == "" && !getMediasErrors(chatID) {
+			if telegram.IsGroupLikeChat(chatType) && postInfo.UnavailableReason == "" && !getMediasErrors(chatID) {
 				return
 			}
 			sendNoMediaNotice(b, ctx, postInfo, i18n)
@@ -141,7 +142,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 		return
 	}
 
-	if utils.IsGroupLikeChat(chatType) && !getMediasErrors(chatID) {
+	if telegram.IsGroupLikeChat(chatType) && !getMediasErrors(chatID) {
 		return
 	}
 	sendNoMediaNotice(b, ctx, postInfo, i18n)

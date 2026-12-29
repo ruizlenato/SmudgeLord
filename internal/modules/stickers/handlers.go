@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers/filters/callbackquery"
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 	"github.com/ruizlenato/smudgelord/internal/utils/conversation"
 )
@@ -78,14 +78,12 @@ func answerKangErrorCallback(b *gotgbot.Bot, callbackID string, userID int64, i1
 }
 
 func isPrivateStartRequiredError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "peer_id_invalid") ||
-		strings.Contains(msg, "bot was blocked by the user") ||
-		strings.Contains(msg, "user_is_blocked") ||
-		strings.Contains(msg, "bot can't initiate conversation")
+	return telegram.ErrorContains(err,
+		"peer_id_invalid",
+		"bot was blocked by the user",
+		"user_is_blocked",
+		"bot can't initiate conversation",
+	)
 }
 
 func sendPrivateStartRequiredMessage(b *gotgbot.Bot, chatID, userID, replyTo int64, i18n func(string, ...map[string]any) string) {
@@ -162,7 +160,7 @@ func handleConversationError(b *gotgbot.Bot, ctx *ext.Context, err error, i18n f
 }
 
 func sendAnonymousAdminNotice(b *gotgbot.Bot, ctx *ext.Context) bool {
-	if ctx.EffectiveSender == nil || !ctx.EffectiveSender.IsAnonymousAdmin() {
+	if !telegram.IsAnonymousAdmin(ctx.EffectiveSender) {
 		return false
 	}
 	i18n := localization.Get(ctx)
@@ -185,7 +183,7 @@ func requirePrivateChat(b *gotgbot.Bot, ctx *ext.Context, i18n func(string, ...m
 	if msg == nil {
 		return false
 	}
-	if msg.Chat.Type == gotgbot.ChatTypePrivate {
+	if telegram.IsPrivateChat(&msg.Chat) {
 		return true
 	}
 	botInfo := b.User

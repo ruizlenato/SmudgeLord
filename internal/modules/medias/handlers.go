@@ -27,6 +27,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/twitter"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/xiaohongshu"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/youtube"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -85,7 +86,7 @@ func shouldProcessMedia(message *gotgbot.Message) bool {
 		return false
 	}
 
-	if strings.HasPrefix(message.Text, "/dl") || message.Chat.Type == gotgbot.ChatTypePrivate {
+	if strings.HasPrefix(message.Text, "/dl") || telegram.IsPrivateChat(&message.Chat) {
 		return true
 	}
 

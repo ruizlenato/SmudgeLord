@@ -9,6 +9,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -77,7 +78,7 @@ func switchPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	ownerID, _ := strconv.ParseInt(parts[1], 10, 64)
 	packID, _ := strconv.ParseInt(parts[2], 10, 64)
-	if ctx.CallbackQuery.From.Id != ownerID {
+	if !telegram.IsCallbackOwner(ctx.CallbackQuery, ownerID) {
 		_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n("denied-button-alert"), ShowAlert: true})
 		return nil
 	}
@@ -102,7 +103,7 @@ func switchNoneCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	ownerID, _ := strconv.ParseInt(parts[1], 10, 64)
-	if ctx.CallbackQuery.From.Id != ownerID {
+	if !telegram.IsCallbackOwner(ctx.CallbackQuery, ownerID) {
 		_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n("denied-button-alert"), ShowAlert: true})
 		return nil
 	}
@@ -156,7 +157,7 @@ func delPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	ownerID, _ := strconv.ParseInt(parts[1], 10, 64)
 	packID, _ := strconv.ParseInt(parts[2], 10, 64)
-	if ctx.CallbackQuery.From.Id != ownerID {
+	if !telegram.IsCallbackOwner(ctx.CallbackQuery, ownerID) {
 		_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n("denied-button-alert"), ShowAlert: true})
 		return nil
 	}
@@ -202,7 +203,7 @@ func delPackConfirmCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	ownerID, _ := strconv.ParseInt(parts[1], 10, 64)
 	packID, _ := strconv.ParseInt(parts[2], 10, 64)
-	if ctx.CallbackQuery.From.Id != ownerID {
+	if !telegram.IsCallbackOwner(ctx.CallbackQuery, ownerID) {
 		_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n("denied-button-alert"), ShowAlert: true})
 		return nil
 	}
@@ -239,7 +240,7 @@ func delPackCancelCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	ownerID, _ := strconv.ParseInt(parts[1], 10, 64)
-	if ctx.CallbackQuery.From.Id != ownerID {
+	if !telegram.IsCallbackOwner(ctx.CallbackQuery, ownerID) {
 		_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n("denied-button-alert"), ShowAlert: true})
 		return nil
 	}

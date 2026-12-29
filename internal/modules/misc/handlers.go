@@ -19,6 +19,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/config"
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -423,7 +424,7 @@ func slapHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil || ctx.EffectiveUser == nil {
 		return nil
 	}
-	if ctx.EffectiveChat == nil || (ctx.EffectiveChat.Type != gotgbot.ChatTypeGroup && ctx.EffectiveChat.Type != gotgbot.ChatTypeSupergroup) {
+	if !telegram.IsGroupChat(ctx.EffectiveChat) {
 		return nil
 	}
 

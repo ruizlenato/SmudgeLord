@@ -16,6 +16,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers/filters/callbackquery"
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -149,7 +150,7 @@ func referralPanelCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	var ephemeral *gotgbot.EphemeralMessageParameters
 	if ctx.CallbackQuery.Message != nil {
 		chat := ctx.CallbackQuery.Message.GetChat()
-		if utils.IsGroupLikeChat(chat.Type) {
+		if telegram.IsGroupLikeChat(chat.Type) {
 			chatID = chat.Id
 			ephemeral = &gotgbot.EphemeralMessageParameters{
 				ReceiverUserId:  userID,
@@ -174,7 +175,7 @@ func ShowPanel(b *gotgbot.Bot, ctx *ext.Context) bool {
 	if ctx.EffectiveMessage == nil || ctx.EffectiveUser == nil {
 		return false
 	}
-	if ctx.EffectiveMessage.Chat.Type != gotgbot.ChatTypePrivate {
+	if !telegram.IsPrivateChat(&ctx.EffectiveMessage.Chat) {
 		return false
 	}
 

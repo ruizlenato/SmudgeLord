@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
+
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 )
 
 const (
@@ -17,13 +19,13 @@ const (
 )
 
 func announceFloodWait(err error) (time.Duration, bool) {
-	var telegramErr *gotgbot.TelegramError
-	if !errors.As(err, &telegramErr) || telegramErr.Code != http.StatusTooManyRequests {
+	seconds, limited := telegram.FloodWaitSeconds(err)
+	if !limited {
 		return 0, false
 	}
 
-	if telegramErr.ResponseParams != nil && telegramErr.ResponseParams.RetryAfter > 0 {
-		return time.Duration(telegramErr.ResponseParams.RetryAfter) * time.Second, true
+	if seconds > 0 {
+		return time.Duration(seconds) * time.Second, true
 	}
 
 	return announceDefaultFloodWait, true
@@ -60,16 +62,7 @@ func sendAnnounce(ctx context.Context, b *gotgbot.Bot, chatID int64, content ann
 }
 
 func isPermanentAnnounceError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var telegramErr *gotgbot.TelegramError
-	if errors.As(err, &telegramErr) && telegramErr.Code == http.StatusForbidden {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	permanentMarkers := []string{
-		"forbidden:",
+	return telegram.IsForbidden(err) || telegram.ErrorContains(err,
 		"chat not found",
 		"group chat was upgraded to a supergroup chat",
 		"topic_closed",
@@ -81,13 +74,7 @@ func isPermanentAnnounceError(err error) bool {
 		"peer_id_invalid",
 		"user_is_blocked",
 		"have no rights to send a message",
-	}
-	for _, marker := range permanentMarkers {
-		if strings.Contains(msg, marker) {
-			return true
-		}
-	}
-	return false
+	)
 }
 
 func announceErrorCategory(err error) string {
