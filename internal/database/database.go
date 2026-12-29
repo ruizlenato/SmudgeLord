@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -380,8 +379,21 @@ func FormatUsername(username string) string {
 }
 
 func getValidLanguage(langCode string) string {
-	if slices.Contains(AvailableLocales, langCode) {
-		return langCode
+	normalized := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(langCode, "-", "_")))
+	if normalized == "" {
+		return "en_US"
+	}
+	for _, locale := range AvailableLocales {
+		if strings.ToLower(locale) == normalized {
+			return locale
+		}
+	}
+	base, _, _ := strings.Cut(normalized, "_")
+	for _, locale := range AvailableLocales {
+		localeBase, _, _ := strings.Cut(strings.ToLower(locale), "_")
+		if localeBase == base {
+			return locale
+		}
 	}
 	return "en_US"
 }
