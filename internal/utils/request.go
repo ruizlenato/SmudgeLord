@@ -291,10 +291,11 @@ func (r *RetryCaller) RequestContext(ctx context.Context, rawURL string, params 
 		}
 
 		lastErr = err
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-			return nil, err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
-		if !idempotent || !IsRetryableError(err) {
+		attemptTimedOut := errors.Is(err, context.DeadlineExceeded)
+		if !idempotent || (!attemptTimedOut && !IsRetryableError(err)) {
 			return nil, err
 		}
 		if attempt >= maxAttempts-1 {
