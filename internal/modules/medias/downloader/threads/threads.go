@@ -14,6 +14,7 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/instagram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
@@ -115,7 +116,7 @@ func (h *Handler) setPostID(postURL string) bool {
 		}
 	}
 
-	response, err := utils.Request(postURL, utils.RequestParams{
+	response, err := httpclient.Request(postURL, httpclient.RequestParams{
 		Method: "GET",
 		Headers: map[string]string{
 			"User-Agent":                downloader.GenericHeaders["User-Agent"],
@@ -162,7 +163,7 @@ func (h *Handler) getThreadsData() ThreadsData {
 		headers["X-Ig-App-Id"] = "238260118697367"
 		headers["Sec-Fetch-Mode"] = "cors"
 		headers["Sec-Fetch-Site"] = "same-origin"
-		response, err := utils.Request("https://www.threads.com/api/graphql", utils.RequestParams{
+		response, err := httpclient.Request("https://www.threads.com/api/graphql", httpclient.RequestParams{
 			Method:  "POST",
 			Headers: headers,
 			BodyString: []string{

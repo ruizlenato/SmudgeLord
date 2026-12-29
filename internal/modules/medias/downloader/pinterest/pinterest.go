@@ -13,6 +13,7 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -62,7 +63,7 @@ func (h *Handler) setPostID(url string) bool {
 
 	retryCaller := downloader.DefaultRetryCaller()
 
-	response, err := retryCaller.Request(url, utils.RequestParams{
+	response, err := retryCaller.Request(url, httpclient.RequestParams{
 		Method:    "GET",
 		Redirects: 4,
 	})
@@ -85,7 +86,7 @@ func (h *Handler) resolveShortLink(shortID string) string {
 
 	response, err := retryCaller.Request(
 		fmt.Sprintf("https://api.pinterest.com/url_shortener/%s/redirect/", shortID),
-		utils.RequestParams{
+		httpclient.RequestParams{
 			Method:    "GET",
 			Redirects: 4,
 		},
@@ -162,9 +163,9 @@ func (h *Handler) fetchPinHTML() ([]byte, error) {
 	headers["Sec-Fetch-Site"] = "none"
 	headers["Upgrade-Insecure-Requests"] = "1"
 
-	response, err := utils.Request(
+	response, err := httpclient.Request(
 		fmt.Sprintf("https://www.pinterest.com/pin/%s/", h.postID),
-		utils.RequestParams{
+		httpclient.RequestParams{
 			Method:  "GET",
 			Headers: headers,
 		},
@@ -188,7 +189,7 @@ func (h *Handler) fetchPinHTML() ([]byte, error) {
 
 func (h *Handler) fetchOEmbedPinData() *PinData {
 	oembedURL := fmt.Sprintf("https://www.pinterest.com/oembed.json?url=https://www.pinterest.com/pin/%s/", h.postID)
-	response, err := utils.Request(oembedURL, utils.RequestParams{
+	response, err := httpclient.Request(oembedURL, httpclient.RequestParams{
 		Method:  "GET",
 		Headers: downloader.GenericHeaders,
 	})

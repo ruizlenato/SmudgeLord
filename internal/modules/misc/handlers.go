@@ -17,6 +17,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers/filters/callbackquery"
 
 	"github.com/ruizlenato/smudgelord/internal/config"
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -55,7 +56,7 @@ type weatherResult struct {
 
 func searchWeather(local, language string) (weatherSearch, error) {
 	var weatherSearchData weatherSearch
-	response, err := utils.Request("https://api.weather.com/v3/location/search", utils.RequestParams{
+	response, err := httpclient.Request("https://api.weather.com/v3/location/search", httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"apiKey":   config.WeatherAPIKey,
@@ -82,7 +83,7 @@ func searchWeather(local, language string) (weatherSearch, error) {
 
 func weatherSearchResult(geocode, language string, i18n func(string, ...map[string]any) string) (weatherResult, error) {
 	var weatherResultData weatherResult
-	response, err := utils.Request("https://api.weather.com/v3/aggcommon/v3-wx-observations-current;v3-location-point", utils.RequestParams{
+	response, err := httpclient.Request("https://api.weather.com/v3/aggcommon/v3-wx-observations-current;v3-location-point", httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"apiKey":   config.WeatherAPIKey,
@@ -198,7 +199,7 @@ func translateHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	})
 
 	devices := []string{"Linux; U; Android 10; Pixel 4", "Linux; U; Android 11; Pixel 5", "Linux; U; Android 12; Pixel 6"}
-	response, err := utils.Request(fmt.Sprintf("https://translate.google.com/translate_a/single?client=at&dt=t&dj=1&sl=%s&tl=%s&q=%s", sourceLang, targetLang, url.QueryEscape(text)), utils.RequestParams{
+	response, err := httpclient.Request(fmt.Sprintf("https://translate.google.com/translate_a/single?client=at&dt=t&dj=1&sl=%s&tl=%s&q=%s", sourceLang, targetLang, url.QueryEscape(text)), httpclient.RequestParams{
 		Method: "POST",
 		Headers: map[string]string{
 			"User-Agent":   fmt.Sprintf("GoogleTranslate/6.28.0.05.421483610 (%s)", devices[rand.Intn(len(devices))]),

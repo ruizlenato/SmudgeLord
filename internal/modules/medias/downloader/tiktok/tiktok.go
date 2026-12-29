@@ -23,6 +23,7 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -177,15 +178,15 @@ func (h *Handler) setPostID(url string) bool {
 
 	const maxResolveAttempts = 2
 	for attempt := 1; attempt <= maxResolveAttempts; attempt++ {
-		retryCaller := &utils.RetryCaller{
-			Caller:       utils.DefaultHTTPCaller,
+		retryCaller := &httpclient.RetryCaller{
+			Caller:       httpclient.DefaultHTTPCaller,
 			MaxAttempts:  2,
 			ExponentBase: 2,
 			StartDelay:   250 * time.Millisecond,
 			MaxDelay:     1 * time.Second,
 		}
 
-		response, err := retryCaller.Request(url, utils.RequestParams{
+		response, err := retryCaller.Request(url, httpclient.RequestParams{
 			Method:    "GET",
 			Redirects: 10,
 			Headers: map[string]string{
@@ -698,7 +699,7 @@ func isTikTokRateLimited(statusCode int, body []byte) bool {
 func (h *Handler) requestTikTokAPI(endpoint, method string, headers, query map[string]string, body []string) ([]byte, int, error) {
 	url := fmt.Sprintf("https://%s/aweme/v1/%s/", APIHostname, endpoint)
 
-	response, err := utils.Request(url, utils.RequestParams{
+	response, err := httpclient.Request(url, httpclient.RequestParams{
 		Method:     method,
 		Headers:    headers,
 		Query:      query,

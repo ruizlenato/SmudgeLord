@@ -13,6 +13,7 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -90,7 +91,7 @@ func (h *Handler) getPostURL(text string) string {
 	if strings.Contains(text, "xhslink") {
 		retryCaller := downloader.DefaultRetryCaller()
 
-		response, err := retryCaller.Request(text, utils.RequestParams{
+		response, err := retryCaller.Request(text, httpclient.RequestParams{
 			Headers:   mobileHeaders(),
 			Method:    "GET",
 			Redirects: 10,
@@ -146,7 +147,7 @@ func (h *Handler) getNoteData(postURL string) (NoteBody, bool) {
 }
 
 func (h *Handler) fetchPage(pageURL string, headers map[string]string) []byte {
-	response, err := utils.Request(pageURL, utils.RequestParams{
+	response, err := httpclient.Request(pageURL, httpclient.RequestParams{
 		Method:    "GET",
 		Headers:   headers,
 		Redirects: 10,

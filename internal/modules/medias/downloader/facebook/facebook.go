@@ -17,6 +17,7 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -30,20 +31,20 @@ var (
 	sharePRegex  = regexp.MustCompile(`facebook\.com/share/p/([a-zA-Z0-9_-]+)`)
 	fbWatchRegex = regexp.MustCompile(`fb\.watch/([a-zA-Z0-9_-]+)`)
 
-	marketplaceIDRegex            = regexp.MustCompile(`facebook\.com/marketplace/item/(\d+)`)
-	marketplaceHeroTitleRegex     = regexp.MustCompile(`"marketplace_listing_title":"([^"]*)"`)
-	marketplacePriceRegex         = regexp.MustCompile(`"formatted_price":\{"text":"([^"]*)"`)
-	marketplacePriceFallbackRegex = regexp.MustCompile(`"listing_price":\{"amount":"([0-9.,]+)"`)
-	marketplaceDescriptionRegex   = regexp.MustCompile(`"redacted_description":\{"text":"([^"]*)"`)
-	marketplacePhotosArrayRegex   = regexp.MustCompile(`"listing_photos":\[([^\]]*)\]`)
-	marketplacePhotoURIRegex      = regexp.MustCompile(`"uri":"([^"]*)"`)
-	primaryPhotoRegex             = regexp.MustCompile(`"primary_listing_photo":\{"image":\{"uri":"([^"]*)"`)
+	marketplaceIDRegex              = regexp.MustCompile(`facebook\.com/marketplace/item/(\d+)`)
+	marketplaceHeroTitleRegex       = regexp.MustCompile(`"marketplace_listing_title":"([^"]*)"`)
+	marketplacePriceRegex           = regexp.MustCompile(`"formatted_price":\{"text":"([^"]*)"`)
+	marketplacePriceFallbackRegex   = regexp.MustCompile(`"listing_price":\{"amount":"([0-9.,]+)"`)
+	marketplaceDescriptionRegex     = regexp.MustCompile(`"redacted_description":\{"text":"([^"]*)"`)
+	marketplacePhotosArrayRegex     = regexp.MustCompile(`"listing_photos":\[([^\]]*)\]`)
+	marketplacePhotoURIRegex        = regexp.MustCompile(`"uri":"([^"]*)"`)
+	primaryPhotoRegex               = regexp.MustCompile(`"primary_listing_photo":\{"image":\{"uri":"([^"]*)"`)
 	marketplaceFormattedAmountRegex = regexp.MustCompile(`"listing_price":\{"formatted_amount_zeros_stripped":"([^"]*)"`)
 	marketplaceOffsetCurrencyRegex  = regexp.MustCompile(`"listing_price":\{"amount_with_offset_in_currency":"[^"]*","amount":"([0-9.]+)","currency":"([A-Z]{3})"`)
-	marketplacePriceOffsetRegex   = regexp.MustCompile(`"listing_price":\{"amount_with_offset":"[^"]*","currency":"([A-Z]{3})","amount":"([0-9.]+)"`)
-	marketplaceSellerRegex        = regexp.MustCompile(`"marketplace_listing_seller":\{(.*?)\}`)
-	marketplaceSellerNameRegex    = regexp.MustCompile(`"name":"([^"]*)"`)
-	shareGenericRegex             = regexp.MustCompile(`facebook\.com/share/([a-zA-Z0-9_-]+)`)
+	marketplacePriceOffsetRegex     = regexp.MustCompile(`"listing_price":\{"amount_with_offset":"[^"]*","currency":"([A-Z]{3})","amount":"([0-9.]+)"`)
+	marketplaceSellerRegex          = regexp.MustCompile(`"marketplace_listing_seller":\{(.*?)\}`)
+	marketplaceSellerNameRegex      = regexp.MustCompile(`"name":"([^"]*)"`)
+	shareGenericRegex               = regexp.MustCompile(`facebook\.com/share/([a-zA-Z0-9_-]+)`)
 
 	hdURLRegex       = regexp.MustCompile(`"browser_native_hd_url":"([^"]*)"`)
 	sdURLRegex       = regexp.MustCompile(`"browser_native_sd_url":"([^"]*)"`)
@@ -444,7 +445,7 @@ func resolveShortLink(url string) string {
 }
 
 func resolveRedirectURL(targetURL string) string {
-	resp, err := utils.RetryWithBackoff(
+	resp, err := httpclient.RetryWithBackoff(
 		func() (*http.Response, error) { return shortLinkClient.Get(targetURL) },
 		3, time.Second, 5*time.Second, 2,
 	)
@@ -635,7 +636,7 @@ func downloadToTempFile(mediaURL string) (*os.File, func(), error) {
 	headers := downloader.CloneHeaders(downloader.GenericHeaders)
 	headers["User-Agent"] = userAgent
 
-	response, err := downloader.DefaultRetryCaller().Request(mediaURL, utils.RequestParams{
+	response, err := downloader.DefaultRetryCaller().Request(mediaURL, httpclient.RequestParams{
 		Method:  "GET",
 		Headers: headers,
 	})
@@ -692,7 +693,7 @@ func downloadFile(url string) ([]byte, error) {
 	headers := downloader.CloneHeaders(downloader.GenericHeaders)
 	headers["User-Agent"] = userAgent
 
-	response, err := downloader.DefaultRetryCaller().Request(url, utils.RequestParams{
+	response, err := downloader.DefaultRetryCaller().Request(url, httpclient.RequestParams{
 		Method:  "GET",
 		Headers: headers,
 	})

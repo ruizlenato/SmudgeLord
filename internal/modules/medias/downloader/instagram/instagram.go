@@ -14,6 +14,7 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -67,7 +68,7 @@ func (h *Handler) setPostID(url string) bool {
 	if shareRegex.MatchString(url) {
 		retryCaller := downloader.DefaultRetryCaller()
 
-		response, err := retryCaller.Request(url, utils.RequestParams{
+		response, err := retryCaller.Request(url, httpclient.RequestParams{
 			Method:    "GET",
 			Redirects: 4,
 		})
@@ -87,7 +88,7 @@ func (h *Handler) setPostID(url string) bool {
 
 	retryCaller := downloader.DefaultRetryCaller()
 
-	response, err := retryCaller.Request(url, utils.RequestParams{
+	response, err := retryCaller.Request(url, httpclient.RequestParams{
 		Method:    "GET",
 		Redirects: 2,
 	})
@@ -182,7 +183,7 @@ var (
 func (h *Handler) getEmbedData() InstagramData {
 	var instagramData InstagramData
 
-	response, err := utils.Request(fmt.Sprintf("https://www.instagram.com/p/%v/embed/captioned/", h.postID), utils.RequestParams{
+	response, err := httpclient.Request(fmt.Sprintf("https://www.instagram.com/p/%v/embed/captioned/", h.postID), httpclient.RequestParams{
 		Method:  "GET",
 		Headers: downloader.GenericHeaders,
 	})
@@ -269,7 +270,7 @@ func (h *Handler) getEmbedData() InstagramData {
 func (h *Handler) getScrapperAPIData() InstagramData {
 	var data InstagramData
 
-	response, err := utils.Request("http://localhost:3000/instagram", utils.RequestParams{
+	response, err := httpclient.Request("http://localhost:3000/instagram", httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"id": h.postID,
@@ -298,7 +299,7 @@ func (h *Handler) getGQLData() InstagramData {
 	headers["X-IG-App-ID"] = "936619743392459"
 	headers["X-FB-LSD"] = "AVqBX1zadbA"
 	headers["Sec-Fetch-Site"] = "same-origin"
-	response, err := utils.Request("https://www.instagram.com/graphql/query", utils.RequestParams{
+	response, err := httpclient.Request("https://www.instagram.com/graphql/query", httpclient.RequestParams{
 		Method:  "POST",
 		Headers: headers,
 		BodyString: []string{

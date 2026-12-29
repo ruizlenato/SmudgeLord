@@ -14,6 +14,7 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -55,7 +56,7 @@ func (h *Handler) setPostID(url string) bool {
 }
 
 func (h *Handler) getSubstackData() APIData {
-	response, err := utils.Request(fmt.Sprintf("https://substack.com/api/v1/reader/comment/%s", h.postID), utils.RequestParams{
+	response, err := httpclient.Request(fmt.Sprintf("https://substack.com/api/v1/reader/comment/%s", h.postID), httpclient.RequestParams{
 		Method: "GET",
 		Headers: map[string]string{
 			"User-Agent": downloader.GenericHeaders["User-Agent"],

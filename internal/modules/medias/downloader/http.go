@@ -14,13 +14,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
-func NewRetryCaller(maxAttempts int, startDelay, maxDelay time.Duration) *utils.RetryCaller {
-	return &utils.RetryCaller{
-		Caller:       utils.DefaultHTTPCaller,
+func NewRetryCaller(maxAttempts int, startDelay, maxDelay time.Duration) *httpclient.RetryCaller {
+	return &httpclient.RetryCaller{
+		Caller:       httpclient.DefaultHTTPCaller,
 		MaxAttempts:  maxAttempts,
 		ExponentBase: 2,
 		StartDelay:   startDelay,
@@ -28,17 +28,17 @@ func NewRetryCaller(maxAttempts int, startDelay, maxDelay time.Duration) *utils.
 	}
 }
 
-func DefaultRetryCaller() *utils.RetryCaller {
+func DefaultRetryCaller() *httpclient.RetryCaller {
 	return NewRetryCaller(3, time.Second, 5*time.Second)
 }
 
-func LongRetryCaller() *utils.RetryCaller {
+func LongRetryCaller() *httpclient.RetryCaller {
 	return NewRetryCaller(3, 5*time.Second, 10*time.Second)
 }
 
 func fetchURLResponse(media string) ([]byte, *http.Response, error) {
 	retryCaller := DefaultRetryCaller()
-	response, err := retryCaller.RequestContext(lifecycle.ShutdownContext(), media, utils.RequestParams{
+	response, err := retryCaller.RequestContext(lifecycle.ShutdownContext(), media, httpclient.RequestParams{
 		Method:  "GET",
 		Headers: GenericHeaders,
 		Cookies: map[string]string{
@@ -65,7 +65,7 @@ func fetchURLResponse(media string) ([]byte, *http.Response, error) {
 
 func FetchURLStreamResponse(media string) (io.ReadCloser, *http.Response, error) {
 	retryCaller := DefaultRetryCaller()
-	response, err := retryCaller.RequestContext(lifecycle.ShutdownContext(), media, utils.RequestParams{
+	response, err := retryCaller.RequestContext(lifecycle.ShutdownContext(), media, httpclient.RequestParams{
 		Method:  "GET",
 		Headers: GenericHeaders,
 		Cookies: map[string]string{
@@ -91,7 +91,7 @@ func FetchURLStreamResponse(media string) (io.ReadCloser, *http.Response, error)
 
 func FetchSizeFromURL(mediaURL string) (int64, error) {
 	retryCaller := NewRetryCaller(2, 500*time.Millisecond, 2*time.Second)
-	response, err := retryCaller.RequestContext(lifecycle.ShutdownContext(), mediaURL, utils.RequestParams{
+	response, err := retryCaller.RequestContext(lifecycle.ShutdownContext(), mediaURL, httpclient.RequestParams{
 		Method:  "HEAD",
 		Headers: GenericHeaders,
 	})
@@ -170,7 +170,7 @@ func FetchWithClient(mediaURL string, client *http.Client, anubisSolver AnubisSo
 
 func FetchWithClientAndResponse(mediaURL string, client *http.Client, anubisSolver AnubisSolver) ([]byte, *http.Response, error) {
 	if client == nil {
-		client = utils.SegmentClient
+		client = httpclient.SegmentClient
 	}
 
 	req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), "GET", mediaURL, nil)

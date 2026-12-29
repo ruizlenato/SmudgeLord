@@ -23,6 +23,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/grafov/m3u8"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -213,7 +214,7 @@ func resolveRedditShortURL(rawURL string) (string, error) {
 		},
 	}
 
-	resp, err := utils.RetryWithBackoff(
+	resp, err := httpclient.RetryWithBackoff(
 		func() (*http.Response, error) { return client.Get(parsed.String()) },
 		3, time.Second, 5*time.Second, 2,
 	)
@@ -792,7 +793,7 @@ func (h *Handler) processRedlibGallery(content [][][]byte, response *http.Respon
 }
 
 func (h *Handler) getAPIData() *Data {
-	response, err := utils.Request(fmt.Sprintf("https://www.reddit.com/r/%s/comments/%s/.json?raw_json=1", h.subreddit, h.postID), utils.RequestParams{
+	response, err := httpclient.Request(fmt.Sprintf("https://www.reddit.com/r/%s/comments/%s/.json?raw_json=1", h.subreddit, h.postID), httpclient.RequestParams{
 		Method:  "GET",
 		Headers: downloader.GenericHeaders,
 	})
@@ -801,8 +802,8 @@ func (h *Handler) getAPIData() *Data {
 		if response != nil && response.Body != nil {
 			response.Body.Close()
 		}
-		response, err = utils.Request(fmt.Sprintf("https://api.reddit.com/api/info/?id=t3_%s", h.postID),
-			utils.RequestParams{Method: "GET",
+		response, err = httpclient.Request(fmt.Sprintf("https://api.reddit.com/api/info/?id=t3_%s", h.postID),
+			httpclient.RequestParams{Method: "GET",
 				Headers: downloader.GenericHeaders})
 		if err != nil || response.Body == nil {
 			return nil

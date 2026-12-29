@@ -15,6 +15,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/grafov/m3u8"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -74,7 +75,7 @@ func (h *Handler) setPostID(url string) bool {
 }
 
 func (h *Handler) getBlueskyData() BlueskyData {
-	response, err := utils.Request("https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread", utils.RequestParams{
+	response, err := httpclient.Request("https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread", httpclient.RequestParams{
 		Method: "GET",
 		Headers: map[string]string{
 			"User-Agent":   downloader.GenericHeaders["User-Agent"],
@@ -177,7 +178,7 @@ func (h *Handler) handleVideoFromURLs(playlistURL, thumbnailURL string) ([]gotgb
 		return nil, nil
 	}
 
-	response, err := utils.Request(playlistURL, utils.RequestParams{
+	response, err := httpclient.Request(playlistURL, httpclient.RequestParams{
 		Method: "GET",
 	})
 	if err != nil {

@@ -18,8 +18,8 @@ import (
 
 	"github.com/anthonynsimon/bild/transform"
 	"github.com/ruizlenato/smudgelord/internal/database/cache"
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	lastfmapi "github.com/ruizlenato/smudgelord/internal/modules/lastfm/api"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/opentype"
@@ -165,7 +165,7 @@ func fetchCollageImage(url string) (image.Image, error) {
 		}
 	}
 
-	resp, err := utils.Request(url, utils.RequestParams{Method: http.MethodGet})
+	resp, err := httpclient.Request(url, httpclient.RequestParams{Method: http.MethodGet})
 	if err != nil {
 		return nil, err
 	}

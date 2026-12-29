@@ -15,6 +15,7 @@ import (
 
 	"github.com/grafov/m3u8"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -233,7 +234,7 @@ func FetchM3U8ToFile(playlistURL string, client *http.Client, anubisSolver Anubi
 }
 
 func downloadSegment(segmentURL string, client *http.Client, anubisSolver AnubisSolver) (string, error) {
-	return utils.RetryWithBackoff(
+	return httpclient.RetryWithBackoff(
 		func() (string, error) {
 			tmpFile, _, err := fetchStreamToTempFile(segmentURL, "*.ts", client, anubisSolver)
 			if err != nil {

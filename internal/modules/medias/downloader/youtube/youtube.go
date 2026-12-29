@@ -18,6 +18,7 @@ import (
 	"github.com/ruizlenato/youtubedl"
 
 	"github.com/ruizlenato/smudgelord/internal/config"
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -196,7 +197,7 @@ func ConfigureYoutubeClient() *youtubedl.Client {
 			continue
 		}
 
-		ytClient, err := utils.RetryWithBackoff(
+		ytClient, err := httpclient.RetryWithBackoff(
 			func() (*youtubedl.Client, error) {
 				return youtubedl.New(youtubedl.WithHTTPClient(httpClient))
 			},

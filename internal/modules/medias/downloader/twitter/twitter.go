@@ -18,6 +18,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/database/cache"
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -439,7 +440,7 @@ func (h *Handler) getGuestToken() string {
 
 	retryCaller := downloader.LongRetryCaller()
 
-	response, err := retryCaller.Request(guestTokenURL, utils.RequestParams{
+	response, err := retryCaller.Request(guestTokenURL, httpclient.RequestParams{
 		Method:    "POST",
 		Headers:   defaultHeaders,
 		Redirects: 3,
@@ -534,7 +535,7 @@ func (h *Handler) getTwitterData() (*TwitterAPIData, string) {
 
 	retryCaller := downloader.LongRetryCaller()
 
-	response, err := retryCaller.Request(twitterAPIURL, utils.RequestParams{
+	response, err := retryCaller.Request(twitterAPIURL, httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"variables":    string(jsonMarshal(variables)),
@@ -573,7 +574,7 @@ func (h *Handler) getTwitterData() (*TwitterAPIData, string) {
 func (h *Handler) getFxTwitterData() *FxTwitterAPIData {
 	retryCaller := downloader.LongRetryCaller()
 
-	response, err := retryCaller.Request(fxTwitterAPIURL+h.postID, utils.RequestParams{
+	response, err := retryCaller.Request(fxTwitterAPIURL+h.postID, httpclient.RequestParams{
 		Method:  "GET",
 		Headers: downloader.GenericHeaders,
 	})
@@ -598,7 +599,7 @@ func (h *Handler) getFxTwitterData() *FxTwitterAPIData {
 func (h *Handler) getVxTwitterData() *FxTwitterAPIData {
 	retryCaller := downloader.LongRetryCaller()
 
-	response, err := retryCaller.Request(vxTwitterAPIURL+h.postID, utils.RequestParams{
+	response, err := retryCaller.Request(vxTwitterAPIURL+h.postID, httpclient.RequestParams{
 		Method:  "GET",
 		Headers: downloader.GenericHeaders,
 	})

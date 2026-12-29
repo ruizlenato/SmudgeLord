@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ruizlenato/smudgelord/internal/utils"
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 )
 
 func (lfm *LastFM) GetTopAlbums(username, period string, limit int) ([]topAlbum, error) {
@@ -297,7 +297,7 @@ func (lfm *LastFM) getTop(method, username, period string, limit int) ([]byte, e
 		period = "overall"
 	}
 
-	response, err := utils.Request(lastFMAPI, utils.RequestParams{
+	response, err := httpclient.Request(lastFMAPI, httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"method":  method,
@@ -378,7 +378,7 @@ func (lfm *LastFM) GetWeeklyTracks(username string, from, to int64) ([]weeklyTra
 }
 
 func (lfm *LastFM) getWeekly(method, username string, from, to int64) ([]byte, error) {
-	response, err := utils.Request(lastFMAPI, utils.RequestParams{
+	response, err := httpclient.Request(lastFMAPI, httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"method":  method,

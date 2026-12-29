@@ -10,8 +10,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 func hasM3U8Header(data []byte) bool {
@@ -93,7 +93,7 @@ func FetchStreamWithClient(mediaURL string, client *http.Client, anubisSolver An
 
 func fetchStreamToTempFile(mediaURL, pattern string, client *http.Client, anubisSolver AnubisSolver) (*os.File, func(), error) {
 	if client == nil {
-		client = utils.StreamClient
+		client = httpclient.StreamClient
 	}
 
 	req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), "GET", mediaURL, nil)

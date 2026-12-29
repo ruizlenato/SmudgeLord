@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/ruizlenato/smudgelord/internal/utils"
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 )
 
 type lastFMRecentTrack struct {
@@ -21,7 +21,7 @@ type lastFMRecentTrack struct {
 }
 
 func (lfm *LastFM) GetRecentTrackAPI(username string) *recentTracks {
-	response, err := utils.Request(lastFMAPI, utils.RequestParams{
+	response, err := httpclient.Request(lastFMAPI, httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"method":   "user.getrecenttracks",
@@ -105,7 +105,7 @@ func (lfm *LastFM) PlayCount(recentTracks *recentTracks, method string) int {
 		methodValue = firstTrack.Artist.Name
 	}
 
-	response, err := utils.Request(lastFMAPI, utils.RequestParams{
+	response, err := httpclient.Request(lastFMAPI, httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"method":  fmt.Sprintf("%s.getinfo", method),

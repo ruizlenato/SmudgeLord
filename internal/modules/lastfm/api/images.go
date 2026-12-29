@@ -12,7 +12,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/ruizlenato/smudgelord/internal/database/cache"
-	"github.com/ruizlenato/smudgelord/internal/utils"
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 )
 
 func bestImageURL(images []image) string {
@@ -29,7 +29,7 @@ func (lfm *LastFM) GetArtistImage(artistName string) string {
 		return ""
 	}
 
-	response, err := utils.Request(lastFMAPI, utils.RequestParams{
+	response, err := httpclient.Request(lastFMAPI, httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"method":  "artist.getinfo",
@@ -82,7 +82,7 @@ func (lfm *LastFM) GetAlbumImage(artistName, albumName, albumMBID string) string
 		query["album"] = albumName
 	}
 
-	response, err := utils.Request(lastFMAPI, utils.RequestParams{
+	response, err := httpclient.Request(lastFMAPI, httpclient.RequestParams{
 		Method: "GET",
 		Query:  query,
 	})
@@ -175,7 +175,7 @@ func (lfm *LastFM) GetDeezerArtistImage(artistName string) string {
 		return ""
 	}
 
-	response, err := utils.Request("https://api.deezer.com/search/artist", utils.RequestParams{
+	response, err := httpclient.Request("https://api.deezer.com/search/artist", httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"q":      artistName,

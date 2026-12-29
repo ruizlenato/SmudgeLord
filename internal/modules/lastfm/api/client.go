@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/ruizlenato/smudgelord/internal/config"
-	"github.com/ruizlenato/smudgelord/internal/utils"
+	"github.com/ruizlenato/smudgelord/internal/httpclient"
 )
 
 const lastFMAPI = "https://ws.audioscrobbler.com/2.0/"
@@ -37,7 +37,7 @@ func sanitizeLastFMError(err error, apiKey string) error {
 
 func (lfm *LastFM) GetUser(username string) error {
 	apiKey := lfm.resolvedAPIKey()
-	response, err := utils.Request(lastFMAPI, utils.RequestParams{
+	response, err := httpclient.Request(lastFMAPI, httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"method":  "user.getinfo",
