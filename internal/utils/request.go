@@ -107,9 +107,6 @@ func (a HTTPCaller) CallContext(ctx context.Context, rawURL string, params Reque
 	}
 
 	if err != nil {
-		if strings.Contains(err.Error(), "missing port in address") {
-			return resp, nil
-		}
 		return nil, fmt.Errorf("request error: %w", err)
 	}
 
