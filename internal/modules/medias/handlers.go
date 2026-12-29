@@ -1125,7 +1125,9 @@ func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.Post
 				backoff := time.Duration(1<<attempt) * time.Second
 				slog.Info("Transient network error, retrying",
 					"postUrl", url, "error", err, "attempt", attempt+1, "backoff", backoff)
-				sleepFunc(backoff)
+				if !sleepRetryOrShutdown(backoff) {
+					break
+				}
 				continue
 			}
 			if !repairedPhotos && attempt < maxSendRetries && repairRejectedPhotos(batch.Medias, err) {
@@ -1153,6 +1155,27 @@ func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.Post
 		allSent = append(allSent, sent...)
 	}
 	return allSent
+}
+
+func sleepRetryOrShutdown(d time.Duration) bool {
+	ctx := downloader.ShutdownContext()
+	if ctx.Err() != nil {
+		return false
+	}
+	if ctx.Done() == nil {
+		sleepFunc(d)
+		return true
+	}
+	timer := time.NewTimer(d)
+	select {
+	case <-ctx.Done():
+		if !timer.Stop() {
+			<-timer.C
+		}
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func ephemeralParams(ctx *ext.Context) *gotgbot.EphemeralMessageParameters {

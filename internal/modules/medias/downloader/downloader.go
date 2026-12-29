@@ -27,6 +27,27 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
+var (
+	shutdownCtx = context.Background()
+	shutdownMu  sync.RWMutex
+)
+
+func SetShutdownContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	shutdownMu.Lock()
+	shutdownCtx = ctx
+	shutdownMu.Unlock()
+}
+
+func ShutdownContext() context.Context {
+	shutdownMu.RLock()
+	ctx := shutdownCtx
+	shutdownMu.RUnlock()
+	return ctx
+}
+
 func NewRetryCaller(maxAttempts int, startDelay, maxDelay time.Duration) *utils.RetryCaller {
 	return &utils.RetryCaller{
 		Caller:       utils.DefaultHTTPCaller,
@@ -47,7 +68,7 @@ func LongRetryCaller() *utils.RetryCaller {
 
 func fetchURLResponse(media string) ([]byte, *http.Response, error) {
 	retryCaller := DefaultRetryCaller()
-	response, err := retryCaller.Request(media, utils.RequestParams{
+	response, err := retryCaller.RequestContext(ShutdownContext(), media, utils.RequestParams{
 		Method:  "GET",
 		Headers: GenericHeaders,
 		Cookies: map[string]string{
@@ -74,7 +95,7 @@ func fetchURLResponse(media string) ([]byte, *http.Response, error) {
 
 func FetchURLStreamResponse(media string) (io.ReadCloser, *http.Response, error) {
 	retryCaller := DefaultRetryCaller()
-	response, err := retryCaller.Request(media, utils.RequestParams{
+	response, err := retryCaller.RequestContext(ShutdownContext(), media, utils.RequestParams{
 		Method:  "GET",
 		Headers: GenericHeaders,
 		Cookies: map[string]string{
@@ -100,7 +121,7 @@ func FetchURLStreamResponse(media string) (io.ReadCloser, *http.Response, error)
 
 func FetchSizeFromURL(mediaURL string) (int64, error) {
 	retryCaller := NewRetryCaller(2, 500*time.Millisecond, 2*time.Second)
-	response, err := retryCaller.Request(mediaURL, utils.RequestParams{
+	response, err := retryCaller.RequestContext(ShutdownContext(), mediaURL, utils.RequestParams{
 		Method:  "HEAD",
 		Headers: GenericHeaders,
 	})
@@ -234,7 +255,7 @@ func fetchStreamToTempFile(mediaURL, pattern string, client *http.Client, anubis
 		client = utils.StreamClient
 	}
 
-	req, err := http.NewRequest("GET", mediaURL, nil)
+	req, err := http.NewRequestWithContext(ShutdownContext(), "GET", mediaURL, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -435,12 +456,18 @@ func DownloadM3U8(body *bytes.Reader, m3u8URL *url.URL, client *http.Client, anu
 	sem := make(chan struct{}, maxConcurrentSegments)
 	var wg sync.WaitGroup
 
+	ctx := ShutdownContext()
 	for i, segmentURL := range segmentURLs {
 		wg.Add(1)
 		go func(index int, segmentURL string) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results <- segmentResult{index: index, err: ctx.Err()}
+				return
+			}
 
 			fileName, err := downloadSegment(segmentURL, client, anubisSolver)
 			results <- segmentResult{
@@ -610,7 +637,7 @@ func FetchWithClientAndResponse(mediaURL string, client *http.Client, anubisSolv
 		client = utils.SegmentClient
 	}
 
-	req, err := http.NewRequest("GET", mediaURL, nil)
+	req, err := http.NewRequestWithContext(ShutdownContext(), "GET", mediaURL, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -701,7 +728,7 @@ func mergeSegments(segmentFiles []string) (*os.File, error) {
 		return nil, err
 	}
 
-	res, err := utils.RunFFmpeg(context.Background(), utils.DefaultFFmpegTimeout, nil,
+	res, err := utils.RunFFmpeg(ShutdownContext(), utils.DefaultFFmpegTimeout, nil,
 		"-y",
 		"-f", "concat",
 		"-safe", "0",
@@ -739,10 +766,17 @@ const (
 var globalMediaDownloadSem = make(chan struct{}, maxConcurrentMediaGlobal)
 
 func DownloadAllMedia[T any](items []T, download func(index int, item T) (gotgbot.InputMedia, func(), error)) []MediaResult {
-	return downloadAllMediaWithLimits(items, maxConcurrentMediaPerPost, globalMediaDownloadSem, download)
+	return DownloadAllMediaContext(ShutdownContext(), items, download)
 }
 
-func downloadAllMediaWithLimits[T any](items []T, perPostLimit int, globalSem chan struct{}, download func(index int, item T) (gotgbot.InputMedia, func(), error)) []MediaResult {
+func DownloadAllMediaContext[T any](ctx context.Context, items []T, download func(index int, item T) (gotgbot.InputMedia, func(), error)) []MediaResult {
+	return downloadAllMediaWithLimits(ctx, items, maxConcurrentMediaPerPost, globalMediaDownloadSem, download)
+}
+
+func downloadAllMediaWithLimits[T any](ctx context.Context, items []T, perPostLimit int, globalSem chan struct{}, download func(index int, item T) (gotgbot.InputMedia, func(), error)) []MediaResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if len(items) == 0 {
 		return make([]MediaResult, 0)
 	}
@@ -755,14 +789,27 @@ func downloadAllMediaWithLimits[T any](items []T, perPostLimit int, globalSem ch
 	var wg sync.WaitGroup
 
 	for i, item := range items {
-		perPostSem <- struct{}{}
+		select {
+		case perPostSem <- struct{}{}:
+		case <-ctx.Done():
+			for j := i; j < len(items); j++ {
+				ordered[j] = MediaResult{Index: j, Err: ctx.Err()}
+			}
+			wg.Wait()
+			return ordered
+		}
 		wg.Add(1)
 		go func(index int, it T) {
 			defer wg.Done()
 			defer func() { <-perPostSem }()
 			if globalSem != nil {
-				globalSem <- struct{}{}
-				defer func() { <-globalSem }()
+				select {
+				case globalSem <- struct{}{}:
+					defer func() { <-globalSem }()
+				case <-ctx.Done():
+					ordered[index] = MediaResult{Index: index, Err: ctx.Err()}
+					return
+				}
 			}
 			media, cleanup, err := download(index, it)
 			ordered[index] = MediaResult{Index: index, Media: media, Cleanup: cleanup, Err: err}
@@ -888,7 +935,7 @@ func MergeAudioVideoFiles(videoPath, audioPath string) (*os.File, func(), error)
 	tempOutputName := tempOutput.Name()
 	_ = tempOutput.Close()
 
-	res, err := utils.RunFFmpeg(context.Background(), 2*time.Minute, nil,
+	res, err := utils.RunFFmpeg(ShutdownContext(), 2*time.Minute, nil,
 		"-i", videoPath,
 		"-i", audioPath,
 		"-c", "copy",
