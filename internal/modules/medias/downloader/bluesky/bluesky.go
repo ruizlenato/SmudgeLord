@@ -56,9 +56,10 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		if postInfo.Cleanup != nil {
 			postInfo.Cleanup()
 		}
-		return downloader.NewNoMediaPostInfo(handler.postID)
+		postInfo = downloader.NewNoMediaPostInfo(handler.postID)
 	}
 
+	postInfo.Incomplete = handler.incomplete
 	return postInfo
 }
 
@@ -281,6 +282,7 @@ func (h *Handler) handleImage(blueskyImages []Image) ([]gotgbot.InputMedia, func
 	var cleanups []func()
 	for _, result := range results {
 		if result.Err != nil {
+			h.incomplete = true
 			slog.Error("Failed to download media in carousel",
 				"Post Info", []string{h.username, h.postID},
 				"Media Count", result.Index,

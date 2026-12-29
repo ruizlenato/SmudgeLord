@@ -136,6 +136,7 @@ func (h *Handler) processTwitterAPI(twitterData *TwitterAPIData) (downloader.Pos
 	cleanups := collectResultCleanups(results)
 
 	var unavailableReason string
+	incomplete := false
 	for _, result := range results {
 		if result.Err != nil {
 			if sizeErr, ok := errors.AsType[*downloader.FileTooLargeError](result.Err); ok {
@@ -144,6 +145,7 @@ func (h *Handler) processTwitterAPI(twitterData *TwitterAPIData) (downloader.Pos
 			if _, ok := errors.AsType[*downloader.DiskSpaceError](result.Err); ok {
 				return downloader.NewUnavailablePostInfoWithReason(h.postID, "disk-space"), downloader.CombineCleanups(cleanups...)
 			}
+			incomplete = true
 			if unavailableErr, ok := errors.AsType[*MediaUnavailableError](result.Err); ok {
 				slog.Info("Media unavailable in carousel", "Post Info", []string{h.username, h.postID},
 					"Media Count", result.Index, "Error", unavailableErr.Error())
@@ -175,8 +177,7 @@ func (h *Handler) processTwitterAPI(twitterData *TwitterAPIData) (downloader.Pos
 		return downloader.NewUnavailablePostInfo(h.postID), downloader.CombineCleanups(cleanups...)
 	}
 
-	var article *downloader.ArticleContent
-	article, articleCleanups := h.tryBuildReplyArticle(twitterData, nonNil)
+	article, articleCleanups, articleIncomplete := h.tryBuildReplyArticle(twitterData, nonNil)
 	if len(articleCleanups) > 0 {
 		cleanups = append(cleanups, articleCleanups...)
 	}
@@ -187,12 +188,13 @@ func (h *Handler) processTwitterAPI(twitterData *TwitterAPIData) (downloader.Pos
 		Caption:     getTweetCaption(twitterData),
 		InvertMedia: invertMedia,
 		Article:     article,
+		Incomplete:  incomplete || articleIncomplete,
 	}, downloader.CombineCleanups(cleanups...)
 }
 
-func (h *Handler) downloadResultMedia(result Result) ([]gotgbot.InputMedia, []func()) {
+func (h *Handler) downloadResultMedia(result Result) ([]gotgbot.InputMedia, []func(), bool) {
 	if result.Legacy == nil || len(result.Legacy.ExtendedEntities.Media) == 0 {
-		return nil, nil
+		return nil, nil, false
 	}
 	results := downloader.DownloadAllMedia(result.Legacy.ExtendedEntities.Media, func(_ int, m Media) (gotgbot.InputMedia, func(), error) {
 		if m.ExtMediaAvailability.Status != "" && m.ExtMediaAvailability.Status != "Available" {
@@ -202,8 +204,10 @@ func (h *Handler) downloadResultMedia(result Result) ([]gotgbot.InputMedia, []fu
 	})
 	var medias []gotgbot.InputMedia
 	var cleanups []func()
+	incomplete := false
 	for _, res := range results {
 		if res.Err != nil {
+			incomplete = true
 			slog.Info("Failed to download referenced tweet media",
 				"Post Info", []string{h.username, h.postID},
 				"Media Count", res.Index, "Error", res.Err.Error())
@@ -216,7 +220,7 @@ func (h *Handler) downloadResultMedia(result Result) ([]gotgbot.InputMedia, []fu
 			medias = append(medias, res.Media)
 		}
 	}
-	return medias, cleanups
+	return medias, cleanups, incomplete
 }
 
 func writeTweetHeaderAndText(sb *strings.Builder, tweet Result) {
@@ -231,16 +235,17 @@ func writeTweetHeaderAndText(sb *strings.Builder, tweet Result) {
 	downloader.AppendCaptionParagraph(sb, escapeText(text))
 }
 
-func (h *Handler) tryBuildReplyArticle(mainData *TwitterAPIData, mainMedias []gotgbot.InputMedia) (*downloader.ArticleContent, []func()) {
+func (h *Handler) tryBuildReplyArticle(mainData *TwitterAPIData, mainMedias []gotgbot.InputMedia) (*downloader.ArticleContent, []func(), bool) {
 	tweet := (*mainData).Data.TweetResult.Result
 	if tweet.Legacy == nil {
-		return nil, nil
+		return nil, nil, false
 	}
 
 	var (
 		parentResult       Result
 		parentMedias       []gotgbot.InputMedia
 		parentCleanups     []func()
+		incomplete         bool
 		quoteMediaPromoted bool
 	)
 
@@ -248,12 +253,12 @@ func (h *Handler) tryBuildReplyArticle(mainData *TwitterAPIData, mainMedias []go
 		parentResult = quoted.Result
 		if len(tweet.Legacy.ExtendedEntities.Media) > 0 {
 			quotedHandler := &Handler{username: parentResult.Core.UserResults.Result.Legacy.ScreenName, postID: parentResult.RestID}
-			parentMedias, parentCleanups = quotedHandler.downloadResultMedia(parentResult)
+			parentMedias, parentCleanups, incomplete = quotedHandler.downloadResultMedia(parentResult)
 		} else {
 			quoteMediaPromoted = true
 		}
 	} else {
-		return nil, nil
+		return nil, nil, false
 	}
 
 	var htmlBuilder strings.Builder
@@ -277,7 +282,7 @@ func (h *Handler) tryBuildReplyArticle(mainData *TwitterAPIData, mainMedias []go
 
 	htmlBuilder.WriteString("</blockquote>\n")
 
-	return &downloader.ArticleContent{HTML: htmlBuilder.String(), Media: mediaList}, parentCleanups
+	return &downloader.ArticleContent{HTML: htmlBuilder.String(), Media: mediaList}, parentCleanups, incomplete
 }
 
 const maxVideoSize int64 = 500 * 1024 * 1024 // 500MB
@@ -650,6 +655,7 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 		quoteMedia        []gotgbot.InputMedia
 		cleanups          []func()
 		quoteMediaPresent bool
+		incomplete        bool
 	)
 
 	if twitterData.Tweet.Media != nil && len(twitterData.Tweet.Media.All) > 0 {
@@ -666,6 +672,7 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 				if _, ok := errors.AsType[*downloader.DiskSpaceError](result.Err); ok {
 					return downloader.NewUnavailablePostInfoWithReason(h.postID, "disk-space"), downloader.CombineCleanups(cleanups...)
 				}
+				incomplete = true
 				slog.Error("Failed to download media in carousel",
 					"Post Info", []string{h.username, h.postID},
 					"Media Count", result.Index, "Error", result.Err.Error())
@@ -693,6 +700,7 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 				if _, ok := errors.AsType[*downloader.DiskSpaceError](result.Err); ok {
 					return downloader.NewUnavailablePostInfoWithReason(h.postID, "disk-space"), downloader.CombineCleanups(cleanups...)
 				}
+				incomplete = true
 				slog.Error("Failed to download media in carousel",
 					"Post Info", []string{h.username, h.postID},
 					"Media Count", result.Index, "Error", result.Err.Error())
@@ -727,6 +735,7 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 		Caption:     getFxTweetCaption(twitterData),
 		InvertMedia: quoteMediaPresent && len(allMedia) == 0,
 		Article:     article,
+		Incomplete:  incomplete,
 	}, downloader.CombineCleanups(cleanups...)
 }
 

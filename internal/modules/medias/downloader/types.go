@@ -42,6 +42,7 @@ type PostInfo struct {
 	Service                     string
 	InvertMedia                 bool
 	Article                     *ArticleContent
+	Incomplete                  bool
 	NoMedia                     bool
 	Unavailable                 bool
 	UnavailableReason           string

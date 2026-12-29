@@ -133,7 +133,7 @@ func handleMarketplaceItem(itemID string) downloader.PostInfo {
 		return downloader.NewUnavailablePostInfo(cacheID)
 	}
 
-	medias, cleanup := downloadPhotoCarousel(photoURLs, cacheID, "marketplace photo")
+	medias, incomplete, cleanup := downloadPhotoCarousel(photoURLs, cacheID, "marketplace photo")
 	if len(medias) == 0 {
 		cleanup()
 		return downloader.NewUnavailablePostInfo(cacheID)
@@ -142,10 +142,11 @@ func handleMarketplaceItem(itemID string) downloader.PostInfo {
 	title, price, seller, description := extractMarketplaceListingInfo(htmlContent)
 
 	return downloader.PostInfo{
-		ID:      cacheID,
-		Caption: buildMarketplaceCaption(title, price, seller, description),
-		Medias:  medias,
-		Cleanup: cleanup,
+		ID:         cacheID,
+		Caption:    buildMarketplaceCaption(title, price, seller, description),
+		Medias:     medias,
+		Incomplete: incomplete,
+		Cleanup:    cleanup,
 	}
 }
 
@@ -329,7 +330,7 @@ func handleShareP(shareCode string) downloader.PostInfo {
 		return downloader.NewNoMediaPostInfo(shareCode)
 	}
 
-	medias, cleanup := downloadPhotoCarousel(photoURLs, shareCode, "photo")
+	medias, incomplete, cleanup := downloadPhotoCarousel(photoURLs, shareCode, "photo")
 	if len(medias) == 0 {
 		cleanup()
 		return downloader.NewUnavailablePostInfo(shareCode)
@@ -342,10 +343,11 @@ func handleShareP(shareCode string) downloader.PostInfo {
 	}
 
 	return downloader.PostInfo{
-		ID:      shareCode,
-		Caption: buildCaption(authorName, description),
-		Medias:  medias,
-		Cleanup: cleanup,
+		ID:         shareCode,
+		Caption:    buildCaption(authorName, description),
+		Medias:     medias,
+		Incomplete: incomplete,
+		Cleanup:    cleanup,
 	}
 }
 
@@ -651,7 +653,7 @@ func downloadToTempFile(mediaURL string) (*os.File, func(), error) {
 	return downloader.SpoolToTempFile(response.Body)
 }
 
-func downloadPhotoCarousel(photoURLs []string, id, logContext string) ([]gotgbot.InputMedia, func()) {
+func downloadPhotoCarousel(photoURLs []string, id, logContext string) ([]gotgbot.InputMedia, bool, func()) {
 	results := downloader.DownloadAllMedia(photoURLs, func(index int, photoURL string) (gotgbot.InputMedia, func(), error) {
 		file, cleanup, err := downloadToTempFile(photoURL)
 		if err != nil {
@@ -665,8 +667,10 @@ func downloadPhotoCarousel(photoURLs []string, id, logContext string) ([]gotgbot
 
 	medias := make([]gotgbot.InputMedia, 0, len(results))
 	cleanups := make([]func(), 0, len(results))
+	incomplete := false
 	for _, result := range results {
 		if result.Err != nil {
+			incomplete = true
 			slog.Debug("Facebook: failed to download "+logContext, "ID", id, "Index", result.Index, "Error", result.Err)
 			if result.Cleanup != nil {
 				result.Cleanup()
@@ -681,7 +685,7 @@ func downloadPhotoCarousel(photoURLs []string, id, logContext string) ([]gotgbot
 		}
 	}
 
-	return medias, downloader.CombineCleanups(cleanups...)
+	return medias, incomplete, downloader.CombineCleanups(cleanups...)
 }
 
 func downloadFile(url string) ([]byte, error) {

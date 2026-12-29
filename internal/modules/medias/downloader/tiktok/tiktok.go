@@ -153,7 +153,7 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		var cleanup func()
 
 		if slices.Contains([]int{2, 68, 150}, tikTokData.AwemeList[0].AwemeType) {
-			postInfo.Medias, cleanup = handler.handleImages(tikTokData)
+			postInfo.Medias, cleanup, postInfo.Incomplete = handler.handleImages(tikTokData)
 		} else {
 			postInfo.Medias, cleanup = handler.handleVideo(tikTokData)
 		}
@@ -826,7 +826,7 @@ func getCaption(tikTokData TikTokData) string {
 	return ""
 }
 
-func (h *Handler) handleImages(tikTokData TikTokData) ([]gotgbot.InputMedia, func()) {
+func (h *Handler) handleImages(tikTokData TikTokData) ([]gotgbot.InputMedia, func(), bool) {
 	images := tikTokData.AwemeList[0].ImagePostInfo.Images
 	mediaItems := make([]gotgbot.InputMedia, len(images))
 
@@ -849,9 +849,11 @@ func (h *Handler) handleImages(tikTokData TikTokData) ([]gotgbot.InputMedia, fun
 	})
 
 	var cleanups []func()
+	var incomplete bool
 
 	for _, result := range results {
 		if result.Err != nil {
+			incomplete = true
 			slog.Error("Failed to download media", "Post", []string{h.username, h.postID}, "Index", result.Index)
 			continue
 		}
@@ -870,7 +872,7 @@ func (h *Handler) handleImages(tikTokData TikTokData) ([]gotgbot.InputMedia, fun
 		}
 	}
 
-	return nonNil, downloader.CombineCleanups(cleanups...)
+	return nonNil, downloader.CombineCleanups(cleanups...), incomplete
 }
 
 func (h *Handler) handleVideo(tikTokData TikTokData) ([]gotgbot.InputMedia, func()) {

@@ -60,12 +60,13 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 			Cleanup: cleanup,
 		}
 	case "normal":
-		medias, cleanup := handler.handleImages(noteData)
+		medias, cleanup, incomplete := handler.handleImages(noteData)
 		return downloader.PostInfo{
-			ID:      handler.postID,
-			Medias:  medias,
-			Caption: getCaption(noteData),
-			Cleanup: cleanup,
+			ID:         handler.postID,
+			Medias:     medias,
+			Caption:    getCaption(noteData),
+			Cleanup:    cleanup,
+			Incomplete: incomplete,
 		}
 	default:
 		return downloader.PostInfo{}
@@ -271,7 +272,7 @@ func (h *Handler) findFirstAvailableVideoFormat(stream VideoStream) VideoInfo {
 	return nil
 }
 
-func (h *Handler) handleImages(noteData NoteBody) ([]gotgbot.InputMedia, func()) {
+func (h *Handler) handleImages(noteData NoteBody) ([]gotgbot.InputMedia, func(), bool) {
 	mediaCount := len(noteData.ImageList)
 	mediaItems := make([]gotgbot.InputMedia, mediaCount)
 
@@ -309,8 +310,10 @@ func (h *Handler) handleImages(noteData NoteBody) ([]gotgbot.InputMedia, func())
 	})
 
 	var cleanups []func()
+	var incomplete bool
 	for _, result := range results {
 		if result.Err != nil {
+			incomplete = true
 			slog.Error("Failed to download media in carousel",
 				"Post Info", []string{h.username, h.postID},
 				"Media Count", result.Index,
@@ -332,5 +335,5 @@ func (h *Handler) handleImages(noteData NoteBody) ([]gotgbot.InputMedia, func())
 		}
 	}
 
-	return nonNil, downloader.CombineCleanups(cleanups...)
+	return nonNil, downloader.CombineCleanups(cleanups...), incomplete
 }

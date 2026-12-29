@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -754,7 +755,7 @@ func isCachedRichMedia(medias []gotgbot.InputRichMessageMedia) bool {
 	return true
 }
 
-func sendMediaAndHandleCaption(
+func sendMediaBatch(
 	b *gotgbot.Bot,
 	ctx *ext.Context,
 	postInfo downloader.PostInfo,
@@ -773,41 +774,21 @@ func sendMediaAndHandleCaption(
 		}
 	}
 	setMediaCaption(postInfo.Medias[0], postInfo.Caption)
-	var sent []gotgbot.Message
-	buttonText := i18n("open-link", map[string]any{"service": postInfo.Service})
 	if len(postInfo.Medias) == 1 {
+		buttonText := i18n("open-link", map[string]any{"service": postInfo.Service})
 		wrote, err := sendSingleMedia(b, ctx, postInfo.Medias[0], url, buttonText)
 		if err != nil {
 			return nil, err
 		}
-		if wrote != nil {
-			sent = append(sent, *wrote)
+		if wrote == nil {
+			return nil, errors.New("missing sent media message")
 		}
-	} else {
-		normalizeShowCaptionAboveMedia(postInfo.Medias)
-		replies, err := b.SendMediaGroupWithContext(context.Background(), ctx.EffectiveMessage.Chat.Id, postInfo.Medias, &gotgbot.SendMediaGroupOpts{
-			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
-		})
-		if err != nil {
-			return nil, err
-		}
-		sent = append(sent, replies...)
+		return []gotgbot.Message{*wrote}, nil
 	}
-	if ctx.EffectiveMessage.Chat.Type != gotgbot.ChatTypePrivate {
-		if !getMediasCaption(ctx.EffectiveMessage.Chat.Id) && len(sent) > 0 {
-			last := sent[len(sent)-1]
-			_, _, err := b.EditMessageCaptionWithContext(context.Background(), &gotgbot.EditMessageCaptionOpts{
-				ChatId:    ctx.EffectiveMessage.Chat.Id,
-				MessageId: last.MessageId,
-				Caption:   fmt.Sprintf("\n<a href='%s'>🔗 %s</a>", url, buttonText),
-				ParseMode: gotgbot.ParseModeHTML,
-			})
-			if err != nil {
-				return sent, err
-			}
-		}
-	}
-	return sent, nil
+	normalizeShowCaptionAboveMedia(postInfo.Medias)
+	return b.SendMediaGroupWithContext(context.Background(), ctx.EffectiveMessage.Chat.Id, postInfo.Medias, &gotgbot.SendMediaGroupOpts{
+		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
+	})
 }
 
 type richMessageWithAttach struct {
@@ -1030,16 +1011,17 @@ func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(str
 		}
 	}
 
-	allSent := sendMedia(b, ctx, postInfo, url, i18n)
+	allSent, complete := sendMedia(b, ctx, postInfo, url, i18n)
+	if !complete {
+		return downloadResult{retry: true}
+	}
 
 	cacheSkipped := false
-	if len(allSent) > 0 {
-		if err := downloader.SetMediaCache(allSent, postInfo); err != nil {
-			if errors.Is(err, downloader.ErrNoCacheableMedia) {
-				cacheSkipped = true
-			} else {
-				slog.Error("Couldn't set media cache", "error", err)
-			}
+	if err := downloader.SetMediaCache(allSent, postInfo); err != nil {
+		if errors.Is(err, downloader.ErrNoCacheableMedia) {
+			cacheSkipped = true
+		} else {
+			slog.Error("Couldn't set media cache", "error", err)
 		}
 	}
 
@@ -1066,24 +1048,34 @@ func deleteLinkMessageIfEnabled(b *gotgbot.Bot, chat gotgbot.Chat, messageID int
 	}
 }
 
-func sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string) []gotgbot.Message {
-	var allSent []gotgbot.Message
-	if postInfo.Article != nil && getMediasCaption(ctx.EffectiveMessage.Chat.Id) {
-		sent, err := sendAsArticle(b, ctx, postInfo, url, i18n)
-		if err == nil {
-			allSent = sent
-		} else {
+func sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string) ([]gotgbot.Message, bool) {
+	msg := ctx.EffectiveMessage
+	if msg == nil {
+		return nil, false
+	}
+	var sent []gotgbot.Message
+	expected := len(postInfo.Medias)
+	if msg.Chat.Type != gotgbot.ChatTypePrivate && !getMediasCaption(msg.Chat.Id) {
+		text := i18n("open-link", map[string]any{"service": postInfo.Service})
+		postInfo.Caption = fmt.Sprintf("<a href='%s'>🔗 %s</a>", html.EscapeString(url), html.EscapeString(text))
+	} else if postInfo.Article != nil {
+		article, err := sendAsArticle(b, ctx, postInfo, url, i18n)
+		if err != nil {
 			slog.Warn("Couldn't send media as article, falling back to traditional send", "postUrl", url, "error", err)
-			allSent = sendMediaBatches(b, ctx, postInfo, url, i18n)
+		} else {
+			sent = article
+			expected = 1
 		}
-	} else {
-		allSent = sendMediaBatches(b, ctx, postInfo, url, i18n)
 	}
 
-	if len(allSent) > 0 && ctx.EffectiveMessage != nil {
-		deleteLinkMessageIfEnabled(b, ctx.EffectiveMessage.Chat, ctx.EffectiveMessage.MessageId)
+	if sent == nil {
+		sent = sendMediaBatches(b, ctx, postInfo, url, i18n)
 	}
-	return allSent
+	complete := !postInfo.Incomplete && expected > 0 && len(sent) == expected
+	if complete {
+		deleteLinkMessageIfEnabled(b, msg.Chat, msg.MessageId)
+	}
+	return sent, complete
 }
 
 func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string) []gotgbot.Message {
@@ -1112,7 +1104,7 @@ func sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.Post
 		cachedBatch := isCachedMediaBatch(batch.Medias)
 		repairedPhotos := false
 		for attempt := 0; attempt <= maxSendRetries; attempt++ {
-			sent, err = sendMediaAndHandleCaption(b, ctx, batch, url, i18n, attempt == 0 && !cachedBatch)
+			sent, err = sendMediaBatch(b, ctx, batch, url, i18n, attempt == 0 && !cachedBatch)
 			if err == nil {
 				break
 			}
@@ -1720,8 +1712,8 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		Chat:      chat,
 		From:      &gotgbot.User{Id: ctx.CallbackQuery.From.Id},
 	}
-	allSent := sendMedia(b, ctx, postInfo, postURL, i18n)
-	if len(allSent) > 0 {
+	allSent, complete := sendMedia(b, ctx, postInfo, postURL, i18n)
+	if complete {
 		if err := downloader.SetMediaCache(allSent, postInfo); err != nil && !errors.Is(err, downloader.ErrNoCacheableMedia) {
 			slog.Error("Couldn't set media cache", "error", err)
 		}

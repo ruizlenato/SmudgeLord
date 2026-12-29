@@ -36,10 +36,11 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 	handler.username = data.Owner.Username
 	medias, cleanup := handler.processMedia(data)
 	postInfo := downloader.PostInfo{
-		ID:      handler.postID,
-		Medias:  medias,
-		Caption: getCaption(data),
-		Cleanup: cleanup,
+		ID:         handler.postID,
+		Medias:     medias,
+		Caption:    getCaption(data),
+		Cleanup:    cleanup,
+		Incomplete: handler.incomplete,
 	}
 	if len(postInfo.Medias) > 0 && utf8.RuneCountInString(postInfo.Caption) > 1024 && !opts.BotPremium {
 		postInfo.Article = buildArticle(postInfo)
@@ -414,6 +415,7 @@ func (h *Handler) handleSidecar(data *ShortcodeMedia) ([]gotgbot.InputMedia, fun
 			cleanups = append(cleanups, result.Cleanup)
 		}
 		if result.Err != nil {
+			h.incomplete = true
 			slog.Info("Failed to download media in sidecar",
 				"Post Info", []string{h.username, h.postID},
 				"Error", result.Err.Error())
@@ -461,7 +463,14 @@ func (h *Handler) downloadMedia(data Edges) (*downloadedMedia, func(), error) {
 		media.file, cleanup, err = fetchStreamWithRetry(data.Node.VideoURL)
 		if err == nil {
 			if url := displayResourceURL(data.Node.DisplayResources, data.Node.DisplayURL); url != "" {
-				media.thumbnail, err = downloader.FetchBytesFromURL(url)
+				thumbnail, thumbErr := downloader.FetchBytesFromURL(url)
+				if thumbErr != nil {
+					slog.Info("Failed to download thumbnail, sending video without thumbnail",
+						"Post Info", []string{h.username, h.postID},
+						"Error", thumbErr.Error())
+				} else {
+					media.thumbnail = thumbnail
+				}
 			}
 		}
 	}

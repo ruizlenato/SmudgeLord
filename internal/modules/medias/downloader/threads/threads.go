@@ -67,6 +67,7 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return downloader.NewNoMediaPostInfo(handler.postID)
 	}
 
+	postInfo.Incomplete = handler.incomplete
 	return postInfo
 }
 
@@ -317,6 +318,7 @@ func (h *Handler) handleCarousel(post Post) ([]gotgbot.InputMedia, func()) {
 
 	for _, result := range results {
 		if result.Err != nil {
+			h.incomplete = true
 			slog.Error("Failed to download media in carousel",
 				"Post Info", []string{h.username, h.postID},
 				"Media Count", result.Index,
@@ -346,6 +348,7 @@ func (h *Handler) handleVideo(post Post) ([]gotgbot.InputMedia, func()) {
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Threads_%s_%s", h.username, h.postID))
 	video, cleanup, err := h.downloadVideo(filename, post.VideoVersions[0].URL, post.OriginalWidth, post.OriginalHeight, post.ImageVersions.Candidates)
 	if err != nil {
+		h.incomplete = true
 		slog.Error("Failed to download video",
 			"Post Info", []string{h.username, h.postID},
 			"Error", err.Error())
@@ -403,6 +406,7 @@ func (h *Handler) handleImage(post Post) ([]gotgbot.InputMedia, func()) {
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Threads_%s_%s", h.username, h.postID))
 	file, cleanup, err := downloader.FetchStreamFromURL(post.ImageVersions.Candidates[0].URL)
 	if err != nil {
+		h.incomplete = true
 		slog.Error("Failed to download image",
 			"Post Info", []string{h.username, h.postID},
 			"Error", err.Error())

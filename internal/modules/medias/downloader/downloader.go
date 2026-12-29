@@ -888,7 +888,7 @@ func MergeAudioVideoFiles(videoPath, audioPath string) (*os.File, func(), error)
 var ErrNoCacheableMedia = errors.New("no cacheable media in sent messages")
 
 func SetMediaCache(messages []gotgbot.Message, postInfo PostInfo) error {
-	if len(messages) == 0 {
+	if postInfo.Incomplete || len(messages) == 0 {
 		return ErrNoCacheableMedia
 	}
 
@@ -896,7 +896,6 @@ func SetMediaCache(messages []gotgbot.Message, postInfo PostInfo) error {
 		medias        []string
 		article       string
 		articleMedias []string
-		caption       string
 		invertMedia   bool
 	)
 
@@ -905,18 +904,13 @@ func SetMediaCache(messages []gotgbot.Message, postInfo PostInfo) error {
 			medias = append(medias, richMessageFileIDs(message.RichMessage.Blocks, len(postInfo.Medias))...)
 			if postInfo.Article != nil {
 				articleMedias = richMessageFileIDs(message.RichMessage.Blocks, len(postInfo.Article.Media))
-				if len(articleMedias) == len(postInfo.Article.Media) {
-					article = postInfo.Article.HTML
+				if len(articleMedias) != len(postInfo.Article.Media) {
+					return ErrNoCacheableMedia
 				}
-			}
-			if caption == "" {
-				caption = sanitizeCaptionForCache(postInfo.Caption)
+				article = postInfo.Article.HTML
 			}
 			invertMedia = invertMedia || postInfo.InvertMedia
 			continue
-		}
-		if caption == "" {
-			caption = sanitizeCaptionForCache(message.OriginalCaptionHTML())
 		}
 		invertMedia = invertMedia || message.ShowCaptionAboveMedia
 
@@ -936,12 +930,12 @@ func SetMediaCache(messages []gotgbot.Message, postInfo PostInfo) error {
 		articleMedias = medias
 	}
 
-	if len(medias) == 0 && len(articleMedias) == 0 {
+	if len(medias) != len(postInfo.Medias) || (len(medias) == 0 && len(articleMedias) == 0) {
 		return ErrNoCacheableMedia
 	}
 
 	album := Medias{
-		Caption:       caption,
+		Caption:       sanitizeCaptionForCache(postInfo.Caption),
 		Medias:        medias,
 		InvertMedia:   invertMedia,
 		Article:       article,

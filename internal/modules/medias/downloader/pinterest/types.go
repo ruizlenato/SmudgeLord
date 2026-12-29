@@ -3,7 +3,8 @@ package pinterest
 import "regexp"
 
 type Handler struct {
-	postID string
+	postID     string
+	incomplete bool
 }
 
 var (

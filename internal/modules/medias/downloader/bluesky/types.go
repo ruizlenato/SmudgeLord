@@ -1,8 +1,9 @@
 package bluesky
 
 type Handler struct {
-	username string
-	postID   string
+	username   string
+	postID     string
+	incomplete bool
 }
 
 type BlueskyData *struct {

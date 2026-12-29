@@ -34,14 +34,15 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 
 	medias, caption, cleanup := handler.processMedia()
 	if medias == nil {
-		return downloader.PostInfo{ID: handler.postID, NoMedia: true, Cleanup: cleanup}
+		return downloader.PostInfo{ID: handler.postID, NoMedia: true, Cleanup: cleanup, Incomplete: handler.incomplete}
 	}
 
 	return downloader.PostInfo{
-		ID:      handler.postID,
-		Medias:  medias,
-		Caption: caption,
-		Cleanup: cleanup,
+		ID:         handler.postID,
+		Medias:     medias,
+		Caption:    caption,
+		Cleanup:    cleanup,
+		Incomplete: handler.incomplete,
 	}
 }
 
@@ -737,12 +738,13 @@ func (h *Handler) handleStoryPin(pinData *PinData) ([]gotgbot.InputMedia, func()
 			}, cleanup, nil
 
 		default:
-			return nil, nil, fmt.Errorf("unsupported block type: %s", block.Typename)
+			return nil, nil, nil
 		}
 	})
 
 	for _, result := range results {
 		if result.Err != nil {
+			h.incomplete = true
 			slog.Error("Failed to download story pin media", "Post", h.postID, "Index", result.Index, "Error", result.Err.Error())
 			continue
 		}
@@ -833,6 +835,7 @@ func (h *Handler) handleCarousel(pinData *PinData) ([]gotgbot.InputMedia, func()
 
 	for _, result := range results {
 		if result.Err != nil {
+			h.incomplete = true
 			slog.Error("Failed to download carousel media", "Post", h.postID, "Index", result.Index, "Error", result.Err.Error())
 			continue
 		}
