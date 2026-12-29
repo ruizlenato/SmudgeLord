@@ -23,8 +23,15 @@ import (
 const MaxStaticStickerBytes = 512 * 1024
 
 func ResizeSticker(input []byte) ([]byte, string, error) {
+	ctx := ShutdownContext()
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	img, _, err := image.Decode(bytes.NewReader(input))
 	if err != nil {
+		return nil, "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 
@@ -39,10 +46,16 @@ func ResizeSticker(input []byte) ([]byte, string, error) {
 		targetW = max(1, int(math.Round(float64(w)*512.0/float64(h))))
 	}
 	resizedImg := transform.Resize(img, targetW, targetH, transform.Lanczos)
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 
 	var buf bytes.Buffer
 	encoder := png.Encoder{CompressionLevel: png.BestCompression}
 	if err := encoder.Encode(&buf, resizedImg); err != nil {
+		return nil, "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 
@@ -51,19 +64,19 @@ func ResizeSticker(input []byte) ([]byte, string, error) {
 		return pngBytes, ".png", nil
 	}
 
-	webpBytes, err := encodeStickerWebP(pngBytes)
+	webpBytes, err := encodeStickerWebP(ctx, pngBytes)
 	if err != nil {
 		return nil, "", err
 	}
 	return webpBytes, ".webp", nil
 }
 
-func encodeStickerWebP(pngBytes []byte) ([]byte, error) {
+func encodeStickerWebP(ctx context.Context, pngBytes []byte) ([]byte, error) {
 	qualities := []int{90, 80, 70, 60, 50}
 	var lastSize int
 	for _, quality := range qualities {
 		res, err := RunFFmpeg(
-			context.Background(),
+			ctx,
 			30*time.Second,
 			bytes.NewReader(pngBytes),
 			"-loglevel", "error",

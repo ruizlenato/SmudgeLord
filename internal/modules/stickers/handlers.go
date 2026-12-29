@@ -1415,7 +1415,7 @@ func normalizeStickerFilename(filename, stickerAction, ext string) string {
 	return filename
 }
 
-func runVideoStickerFFmpeg(inputPath, outputPath, fps, bitrate, inputBSF string) (string, error) {
+func runVideoStickerFFmpeg(ctx context.Context, inputPath, outputPath, fps, bitrate, inputBSF string) (string, error) {
 	args := []string{"-loglevel", "error"}
 	if inputBSF != "" {
 		args = append(args, "-bsf:v", inputBSF)
@@ -1430,17 +1430,21 @@ func runVideoStickerFFmpeg(inputPath, outputPath, fps, bitrate, inputBSF string)
 		"-y", "-an", "-f", "webm", outputPath,
 	)
 
-	res, err := utils.RunFFmpeg(context.Background(), 60*time.Second, nil, args...)
+	res, err := utils.RunFFmpeg(ctx, 60*time.Second, nil, args...)
 	return res.Stderr, err
 }
 
 func convertVideo(input []byte) ([]byte, error) {
+	ctx := utils.ShutdownContext()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	inputFile, err := os.CreateTemp("", "Smudgeinput_*.mp4")
 	if err != nil {
 		return nil, err
 	}
-	defer inputFile.Close()
 	defer os.Remove(inputFile.Name())
+	defer inputFile.Close()
 	if _, err := inputFile.Write(input); err != nil {
 		return nil, err
 	}
@@ -1466,14 +1470,18 @@ func convertVideo(input []byte) ([]byte, error) {
 	var inputBSF string
 	var lastOutput []byte
 	for _, profile := range profiles {
-		stderr, err := runVideoStickerFFmpeg(inputFile.Name(), tempOutput, profile.fps, profile.bitrate, inputBSF)
-		if err != nil && inputBSF == "" && strings.Contains(strings.ToLower(stderr), "invalid color space") {
+		stderr, err := runVideoStickerFFmpeg(ctx, inputFile.Name(), tempOutput, profile.fps, profile.bitrate, inputBSF)
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
+			inputBSF == "" && strings.Contains(strings.ToLower(stderr), "invalid color space") {
 			for _, bsf := range colorSpaceBSFs {
-				if _, retryErr := runVideoStickerFFmpeg(inputFile.Name(), tempOutput, profile.fps, profile.bitrate, bsf); retryErr == nil {
+				retryStderr, retryErr := runVideoStickerFFmpeg(ctx, inputFile.Name(), tempOutput, profile.fps, profile.bitrate, bsf)
+				if retryErr == nil {
 					inputBSF = bsf
-					stderr, err = "", nil
-					break
+				} else if !errors.Is(retryErr, context.Canceled) && !errors.Is(retryErr, context.DeadlineExceeded) {
+					continue
 				}
+				stderr, err = retryStderr, retryErr
+				break
 			}
 		}
 		if err != nil {
@@ -1490,6 +1498,9 @@ func convertVideo(input []byte) ([]byte, error) {
 		lastOutput, err = io.ReadAll(outFile)
 		outFile.Close()
 		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 

@@ -23,7 +23,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/database"
 	"github.com/ruizlenato/smudgelord/internal/database/cache"
 	"github.com/ruizlenato/smudgelord/internal/modules"
-	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
+	"github.com/ruizlenato/smudgelord/internal/utils"
 	"github.com/ruizlenato/smudgelord/internal/utils/conversation"
 )
 
@@ -50,7 +50,7 @@ func main() {
 	defer cancel()
 
 	conversation.SetShutdownContext(ctx)
-	downloader.SetShutdownContext(ctx)
+	utils.SetShutdownContext(ctx)
 
 	logger := slog.New(NewColorHandler(os.Stdout, &slog.HandlerOptions{
 		AddSource: true,

@@ -27,25 +27,12 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
-var (
-	shutdownCtx = context.Background()
-	shutdownMu  sync.RWMutex
-)
-
 func SetShutdownContext(ctx context.Context) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	shutdownMu.Lock()
-	shutdownCtx = ctx
-	shutdownMu.Unlock()
+	utils.SetShutdownContext(ctx)
 }
 
 func ShutdownContext() context.Context {
-	shutdownMu.RLock()
-	ctx := shutdownCtx
-	shutdownMu.RUnlock()
-	return ctx
+	return utils.ShutdownContext()
 }
 
 func NewRetryCaller(maxAttempts int, startDelay, maxDelay time.Duration) *utils.RetryCaller {
