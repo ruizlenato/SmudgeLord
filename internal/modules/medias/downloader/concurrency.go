@@ -116,6 +116,7 @@ type CollectionPolicy uint8
 const (
 	RequireComplete CollectionPolicy = iota
 	AllowPartial
+	AllowPartialUnlessSizeOrDisk
 )
 
 type MediaCollection struct {
@@ -133,6 +134,7 @@ func CollectMediaResults(results []MediaResult, policy CollectionPolicy) MediaCo
 func CollectMediaResultsContext(ctx context.Context, results []MediaResult, policy CollectionPolicy) MediaCollection {
 	var kept, discarded CleanupGroup
 	var failures []error
+	var canceled error
 	collection := MediaCollection{Cleanup: kept.Close}
 	for _, result := range results {
 		if result.Err == nil && result.Media != nil {
@@ -146,13 +148,25 @@ func CollectMediaResultsContext(ctx context.Context, results []MediaResult, poli
 		}
 		collection.Failures = append(collection.Failures, MediaResult{Index: result.Index, Err: result.Err})
 		failures = append(failures, result.Err)
-		if _, diskFull := errors.AsType[*DiskSpaceError](result.Err); diskFull || errors.Is(result.Err, context.Canceled) {
+		if errors.Is(result.Err, context.Canceled) {
+			canceled = result.Err
+			continue
+		}
+		_, diskFull := errors.AsType[*DiskSpaceError](result.Err)
+		switch {
+		case policy == RequireComplete && diskFull:
 			collection.Err = result.Err
+		case policy == AllowPartialUnlessSizeOrDisk && collection.Err == nil:
+			if _, tooLarge := errors.AsType[*FileTooLargeError](result.Err); tooLarge || diskFull {
+				collection.Err = result.Err
+			}
 		}
 	}
 	discarded.Close()
-	if ctx.Err() != nil {
-		collection.Err = ctx.Err()
+	if err := ctx.Err(); err != nil {
+		collection.Err = err
+	} else if canceled != nil {
+		collection.Err = canceled
 	}
 	collection.Incomplete = len(failures) > 0 || collection.Err != nil
 	if collection.Err != nil || policy == RequireComplete && collection.Incomplete || len(collection.Medias) == 0 {

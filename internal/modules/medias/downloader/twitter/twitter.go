@@ -98,16 +98,14 @@ func (e *MediaUnavailableError) Error() string {
 }
 
 func (h *Handler) collectionFailure(c downloader.MediaCollection) (downloader.PostInfo, bool) {
-	if _, ok := errors.AsType[*downloader.DiskSpaceError](c.Err); ok {
-		return downloader.NewUnavailablePostInfoWithReason(h.postID, "disk-space"), true
-	}
 	if errors.Is(c.Err, context.Canceled) {
 		return downloader.NewUnavailablePostInfo(h.postID), true
 	}
-	for _, failure := range c.Failures {
-		if sizeErr, ok := errors.AsType[*downloader.FileTooLargeError](failure.Err); ok {
-			return fileTooLargePostInfo(h.postID, sizeErr), true
-		}
+	if sizeErr, ok := errors.AsType[*downloader.FileTooLargeError](c.Err); ok {
+		return fileTooLargePostInfo(h.postID, sizeErr), true
+	}
+	if _, ok := errors.AsType[*downloader.DiskSpaceError](c.Err); ok {
+		return downloader.NewUnavailablePostInfoWithReason(h.postID, "disk-space"), true
 	}
 	return downloader.PostInfo{}, false
 }
@@ -140,7 +138,7 @@ func (h *Handler) processTwitterAPI(twitterData *TwitterAPIData) (downloader.Pos
 		return h.downloadMedia(twitterMedia, true)
 	})
 
-	collection := downloader.CollectMediaResults(results, downloader.AllowPartial)
+	collection := downloader.CollectMediaResults(results, downloader.AllowPartialUnlessSizeOrDisk)
 	if failure, failed := h.collectionFailure(collection); failed {
 		collection.Cleanup()
 		return failure, nil
@@ -617,11 +615,11 @@ func (t VxTwitterTweet) toFxTwitterTweet() FxTwitterTweet {
 	return tweet
 }
 
-func (h *Handler) collectFxMedia(items []FxTwitterMedia) downloader.MediaCollection {
+func (h *Handler) collectFxMedia(items []FxTwitterMedia, policy downloader.CollectionPolicy) downloader.MediaCollection {
 	results := downloader.DownloadAllMedia(items, func(index int, item FxTwitterMedia) (gotgbot.InputMedia, func(), error) {
 		return h.downloadFxMedia(item, index)
 	})
-	collection := downloader.CollectMediaResults(results, downloader.AllowPartial)
+	collection := downloader.CollectMediaResults(results, policy)
 	for _, failure := range collection.Failures {
 		slog.Info("Failed to download tweet media", "Post", h.postID, "Index", failure.Index, "Error", failure.Err)
 	}
@@ -632,7 +630,7 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 	var main, quote downloader.MediaCollection
 	var resources downloader.CleanupGroup
 	if media := twitterData.Tweet.Media; media != nil && len(media.All) > 0 {
-		main = h.collectFxMedia(media.All)
+		main = h.collectFxMedia(media.All, downloader.AllowPartialUnlessSizeOrDisk)
 		resources.Add(main.Cleanup)
 		if failure, failed := h.collectionFailure(main); failed {
 			resources.Close()
@@ -640,11 +638,11 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 		}
 	}
 	if q := twitterData.Tweet.Quote; q != nil && q.Media != nil && len(q.Media.All) > 0 {
-		quote = h.collectFxMedia(q.Media.All)
+		quote = h.collectFxMedia(q.Media.All, downloader.AllowPartial)
 		resources.Add(quote.Cleanup)
-		if failure, failed := h.collectionFailure(quote); failed {
+		if errors.Is(quote.Err, context.Canceled) {
 			resources.Close()
-			return failure, nil
+			return downloader.NewUnavailablePostInfo(h.postID), nil
 		}
 	}
 	allMedia, quoteMedia := main.Medias, quote.Medias
