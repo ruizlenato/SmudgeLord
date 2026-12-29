@@ -15,6 +15,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/middleware"
 	lastFMAPI "github.com/ruizlenato/smudgelord/internal/modules/lastfm/api"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
+	"github.com/ruizlenato/smudgelord/internal/telegram/conversation"
 )
 
 var lastFM = lastFMAPI.Init()
@@ -132,10 +133,10 @@ func lastfm(ctx *ext.Context, methodType string, i18n func(string, ...map[string
 	return text, false
 }
 
-func Load(dispatcher *ext.Dispatcher) {
-	convDispatcher = dispatcher
-
-	dispatcher.AddHandler(handlers.NewCommand("setuser", setUserHandler))
+func Load(dispatcher *ext.Dispatcher, manager *conversation.Manager) {
+	dispatcher.AddHandler(handlers.NewCommand("setuser", func(b *gotgbot.Bot, ctx *ext.Context) error {
+		return setUserHandler(manager, b, ctx)
+	}))
 	dispatcher.AddHandler(middleware.NewDisableableCommand("lastfm", musicHandler))
 	dispatcher.AddHandler(middleware.NewDisableableCommand("lmu", musicHandler))
 	dispatcher.AddHandler(middleware.NewDisableableCommand("lt", musicHandler))

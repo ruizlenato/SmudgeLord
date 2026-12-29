@@ -25,6 +25,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/middleware"
 	"github.com/ruizlenato/smudgelord/internal/modules"
+	"github.com/ruizlenato/smudgelord/internal/telegram/conversation"
 )
 
 func main() {
@@ -100,7 +101,8 @@ func main() {
 	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.All, middleware.SaveUsers), -1)
 	dispatcher.AddHandlerToGroup(handlers.NewInlineQuery(inlinequery.All, middleware.SaveUsers), -1)
 
-	modules.RegisterHandlers(dispatcher)
+	conversationManager := conversation.NewManager(ctx, b, dispatcher)
+	modules.RegisterHandlers(dispatcher, conversationManager)
 
 	updater := ext.NewUpdater(dispatcher, nil)
 

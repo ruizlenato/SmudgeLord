@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -17,11 +16,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/telegram/conversation"
 )
 
-var convManager *conversation.Manager
-var convDispatcher *ext.Dispatcher
-var convOnce sync.Once
-
-func setUserHandler(b *gotgbot.Bot, ctx *ext.Context) error {
+func setUserHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil || ctx.EffectiveUser == nil {
 		return nil
 	}
@@ -42,25 +37,11 @@ func setUserHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	return startSetUserConversation(b, ctx)
+	return StartSetUser(manager, b, ctx)
 }
 
-func StartSetUser(b *gotgbot.Bot, ctx *ext.Context) error {
-	return startSetUserConversation(b, ctx)
-}
-
-func startSetUserConversation(b *gotgbot.Bot, ctx *ext.Context) error {
+func StartSetUser(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil || ctx.EffectiveUser == nil {
-		return nil
-	}
-
-	convOnce.Do(func() {
-		if convDispatcher != nil {
-			convManager = conversation.NewManager(b, convDispatcher)
-		}
-	})
-
-	if convManager == nil {
 		return nil
 	}
 
@@ -68,7 +49,7 @@ func startSetUserConversation(b *gotgbot.Bot, ctx *ext.Context) error {
 	userID := ctx.EffectiveUser.Id
 	i18n := localization.Get(ctx)
 
-	conv := convManager.Start(chatID, userID, &conversation.ConversationOptions{Timeout: 5 * time.Minute})
+	conv := manager.Start(chatID, userID, &conversation.ConversationOptions{Timeout: 5 * time.Minute})
 	defer conv.End()
 
 	msgAsk, err := conv.Ask(context.Background(), i18n("reply-with-lastfm-username"), &gotgbot.SendMessageOpts{

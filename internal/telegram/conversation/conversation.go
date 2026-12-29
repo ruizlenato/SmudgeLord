@@ -5,14 +5,13 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
-
-	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 )
 
 var (
@@ -23,33 +22,39 @@ var (
 
 const conversationHandlerGroup = -100
 
+var nextWaitHandlerID atomic.Uint64
+
+type conversationKey struct {
+	chatID int64
+	userID int64
+}
+
 type Manager struct {
 	b                   *gotgbot.Bot
 	d                   *ext.Dispatcher
-	activeConversations map[int64]*Conversation
-	mu                  sync.RWMutex
+	shutdown            context.Context
+	activeConversations map[conversationKey]*Conversation
+	mu                  sync.Mutex
 }
 
-func NewManager(b *gotgbot.Bot, dispatcher *ext.Dispatcher) *Manager {
+func NewManager(shutdown context.Context, b *gotgbot.Bot, dispatcher *ext.Dispatcher) *Manager {
 	return &Manager{
 		b:                   b,
 		d:                   dispatcher,
-		activeConversations: make(map[int64]*Conversation),
+		shutdown:            shutdown,
+		activeConversations: make(map[conversationKey]*Conversation),
 	}
 }
 
 type Conversation struct {
-	b             *gotgbot.Bot
-	d             *ext.Dispatcher
-	chatID        int64
-	userID        int64
+	key           conversationKey
 	timeout       time.Duration
 	abortKeywords []string
-	canceled      atomic.Bool
-	cancelCh      chan struct{}
-	cancelOnce    sync.Once
+	ctx           context.Context
+	cancel        context.CancelFunc
 	lastMessageID atomic.Int64
 	manager       *Manager
+	wait          *conversationWait
 }
 
 type ConversationOptions struct {
@@ -61,127 +66,172 @@ func (m *Manager) Start(chatID, userID int64, opts ...*ConversationOptions) *Con
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if existingConv, exists := m.activeConversations[userID]; exists {
-		existingConv.cancel()
+	key := conversationKey{chatID: chatID, userID: userID}
+	if existingConv := m.activeConversations[key]; existingConv != nil {
+		existingConv.stopLocked()
 	}
 
-	options := &ConversationOptions{Timeout: 60 * time.Second}
+	options := ConversationOptions{Timeout: 60 * time.Second}
 	if len(opts) > 0 && opts[0] != nil {
 		if opts[0].Timeout > 0 {
 			options.Timeout = opts[0].Timeout
 		}
-		if len(opts[0].AbortKeywords) > 0 {
-			options.AbortKeywords = opts[0].AbortKeywords
-		}
+		options.AbortKeywords = slices.Clone(opts[0].AbortKeywords)
 	}
 
+	ctx, cancel := context.WithCancel(m.shutdown)
 	conv := &Conversation{
-		b:             m.b,
-		d:             m.d,
-		chatID:        chatID,
-		userID:        userID,
+		key:           key,
 		timeout:       options.Timeout,
 		abortKeywords: options.AbortKeywords,
-		cancelCh:      make(chan struct{}),
+		ctx:           ctx,
+		cancel:        cancel,
 		manager:       m,
 	}
 
-	m.activeConversations[userID] = conv
+	if ctx.Err() == nil {
+		m.activeConversations[key] = conv
+	}
 	return conv
 }
 
-func (c *Conversation) cancel() {
-	c.canceled.Store(true)
-	c.cancelOnce.Do(func() {
-		if c.cancelCh != nil {
-			close(c.cancelCh)
-		}
-	})
-}
-
 func (c *Conversation) Cancel() {
-	c.cancel()
-	c.removeFromManager()
+	c.manager.mu.Lock()
+	defer c.manager.mu.Unlock()
+	c.stopLocked()
 }
 
-func (c *Conversation) removeFromManager() {
-	if c.manager != nil {
-		c.manager.mu.Lock()
-		defer c.manager.mu.Unlock()
-		if c.manager.activeConversations[c.userID] == c {
-			delete(c.manager.activeConversations, c.userID)
-		}
+func (c *Conversation) stopLocked() {
+	c.cancel()
+	c.removeWaitLocked(c.wait)
+	if c.manager.activeConversations[c.key] == c {
+		delete(c.manager.activeConversations, c.key)
 	}
 }
 
 func (c *Conversation) End() {
-	c.removeFromManager()
+	c.Cancel()
 }
 
 func (c *Conversation) checkAbort(msg *gotgbot.Message) bool {
-	if len(c.abortKeywords) == 0 {
+	if msg == nil || len(c.abortKeywords) == 0 {
 		return false
 	}
-	return slices.Contains(c.abortKeywords, msg.GetText())
+	text := strings.TrimSpace(msg.GetText())
+	if text == "" {
+		text = strings.TrimSpace(msg.Caption)
+	}
+	return slices.ContainsFunc(c.abortKeywords, func(keyword string) bool {
+		return strings.EqualFold(text, keyword)
+	})
 }
 
 func (c *Conversation) AwaitResponse(ctx context.Context) (*gotgbot.Message, error) {
-	if c.canceled.Load() {
-		return nil, ErrConversationCanceled
+	response, err := c.await(ctx, 0, "")
+	return response.Message, err
+}
+
+type Response struct {
+	Message  *gotgbot.Message
+	Callback *gotgbot.CallbackQuery
+}
+
+func (c *Conversation) AwaitMessageOrCallback(ctx context.Context, promptID int64, callbackData string) (Response, error) {
+	if promptID <= 0 || callbackData == "" {
+		return Response{}, fmt.Errorf("prompt ID and callback data are required")
 	}
+	return c.await(ctx, promptID, callbackData)
+}
 
-	if c.d == nil {
-		return nil, fmt.Errorf("dispatcher is required for conversations")
+func (c *Conversation) await(ctx context.Context, promptID int64, callbackData string) (Response, error) {
+	wait, err := c.registerWait(ctx, promptID, callbackData)
+	if err != nil {
+		return Response{}, err
 	}
-
-	responseChan := make(chan *gotgbot.Message, 1)
-	handlerName := fmt.Sprintf("conversation_%d_%d_%d", c.chatID, c.userID, time.Now().UnixNano())
-
-	h := conversationHandler{
-		name: handlerName,
-		check: func(_ *gotgbot.Bot, ectx *ext.Context) bool {
-			return ectx.Message != nil && ectx.Message.Chat.Id == c.chatID && ectx.Message.From != nil && ectx.Message.From.Id == c.userID
-		},
-		handle: func(_ *gotgbot.Bot, ectx *ext.Context) error {
-			select {
-			case responseChan <- ectx.Message:
-			default:
-			}
-			return nil
-		},
-	}
-
-	c.d.AddHandlerToGroup(h, conversationHandlerGroup)
-	defer c.d.RemoveHandlerFromGroup(handlerName, conversationHandlerGroup)
+	defer func() {
+		c.manager.mu.Lock()
+		defer c.manager.mu.Unlock()
+		c.removeWaitLocked(wait)
+	}()
 
 	timer := time.NewTimer(c.timeout)
 	defer timer.Stop()
 
+	var response Response
 	select {
-	case msg := <-responseChan:
-		if c.canceled.Load() {
-			return nil, ErrConversationCanceled
-		}
-		return msg, nil
-	case <-c.cancelCh:
-		return nil, ErrConversationCanceled
-	case <-timer.C:
-		return nil, ErrConversationTimeout
+	case response = <-wait.response:
+	case <-c.ctx.Done():
 	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-lifecycle.ShutdownContext().Done():
-		return nil, ErrConversationCanceled
+	case <-timer.C:
+		err = ErrConversationTimeout
+	}
+	if canceled := c.waitError(ctx); canceled != nil {
+		return Response{}, canceled
+	}
+	if c.checkAbort(response.Message) {
+		c.Cancel()
+		return Response{}, ErrConversationAborted
+	}
+	return response, err
+}
+
+func (c *Conversation) waitError(ctx context.Context) error {
+	if c.ctx.Err() != nil {
+		return ErrConversationCanceled
+	}
+	return ctx.Err()
+}
+
+func (c *Conversation) registerWait(ctx context.Context, promptID int64, callbackData string) (*conversationWait, error) {
+	m := c.manager
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := c.waitError(ctx); err != nil {
+		return nil, err
+	}
+	if m.d == nil {
+		return nil, fmt.Errorf("dispatcher is required for conversations")
+	}
+	if c.wait != nil {
+		return nil, fmt.Errorf("conversation already waiting for a response")
+	}
+
+	wait := &conversationWait{
+		name:         fmt.Sprintf("conversation_wait_%d", nextWaitHandlerID.Add(1)),
+		conversation: c,
+		ctx:          ctx,
+		promptID:     promptID,
+		callbackData: callbackData,
+		response:     make(chan Response, 1),
+	}
+	c.wait = wait
+	m.d.AddHandlerToGroup(wait, conversationHandlerGroup)
+	return wait, nil
+}
+
+func (c *Conversation) removeWaitLocked(wait *conversationWait) {
+	if wait != nil && c.wait == wait {
+		c.manager.d.RemoveHandlerFromGroup(wait.name, conversationHandlerGroup)
+		c.wait = nil
 	}
 }
 
-func (c *Conversation) SendMessage(_ context.Context, text string, opts *gotgbot.SendMessageOpts) (*gotgbot.Message, error) {
-	if c.canceled.Load() {
-		return nil, ErrConversationCanceled
+func (c *Conversation) SendMessage(ctx context.Context, text string, opts *gotgbot.SendMessageOpts) (*gotgbot.Message, error) {
+	if err := c.waitError(ctx); err != nil {
+		return nil, err
 	}
 
-	msg, err := c.b.SendMessage(c.chatID, text, opts)
+	requestCtx, cancel := context.WithCancel(c.ctx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	msg, err := c.manager.b.SendMessageWithContext(requestCtx, c.key.chatID, text, opts)
 	if err == nil && msg != nil {
 		c.lastMessageID.Store(msg.MessageId)
+	}
+	if canceled := c.waitError(ctx); canceled != nil {
+		return nil, canceled
 	}
 	return msg, err
 }
@@ -191,44 +241,61 @@ func (c *Conversation) GetLastMessageID() int64 {
 }
 
 func (c *Conversation) Ask(ctx context.Context, text string, opts *gotgbot.SendMessageOpts) (*gotgbot.Message, error) {
-	if c.canceled.Load() {
-		return nil, ErrConversationCanceled
-	}
-
 	if _, err := c.SendMessage(ctx, text, opts); err != nil {
 		return nil, fmt.Errorf("sending message: %w", err)
 	}
 
-	msg, err := c.AwaitResponse(ctx)
-	if err != nil {
-		return nil, err
+	return c.AwaitResponse(ctx)
+}
+
+type conversationWait struct {
+	name         string
+	conversation *Conversation
+	ctx          context.Context
+	promptID     int64
+	callbackData string
+	response     chan Response
+	delivered    bool
+}
+
+func (w *conversationWait) match(ctx *ext.Context) Response {
+	key := w.conversation.key
+	if msg := ctx.Message; msg != nil && msg.Chat.Id == key.chatID && msg.From != nil && msg.From.Id == key.userID {
+		if w.promptID != 0 && (msg.From.IsBot || msg.ReplyToMessage == nil || msg.ReplyToMessage.MessageId != w.promptID) {
+			return Response{}
+		}
+		if len(msg.Entities) > 0 && msg.Entities[0].Type == "bot_command" && msg.Entities[0].Offset == 0 {
+			return Response{}
+		}
+		return Response{Message: msg}
 	}
 
-	if c.checkAbort(msg) {
-		c.Cancel()
-		return nil, ErrConversationAborted
+	if cb := ctx.CallbackQuery; w.callbackData != "" && cb != nil && cb.Data == w.callbackData && cb.From.Id == key.userID &&
+		cb.Message != nil && cb.Message.GetChat().Id == key.chatID && cb.Message.GetMessageId() == w.promptID {
+		return Response{Callback: cb}
 	}
-
-	return msg, nil
+	return Response{}
 }
 
-type conversationHandler struct {
-	name   string
-	check  func(*gotgbot.Bot, *ext.Context) bool
-	handle func(*gotgbot.Bot, *ext.Context) error
+func (w *conversationWait) CheckUpdate(_ *gotgbot.Bot, ctx *ext.Context) bool {
+	response := w.match(ctx)
+	return response != (Response{})
 }
 
-func (h conversationHandler) CheckUpdate(b *gotgbot.Bot, ctx *ext.Context) bool {
-	return h.check != nil && h.check(b, ctx)
-}
+func (w *conversationWait) HandleUpdate(_ *gotgbot.Bot, ctx *ext.Context) error {
+	response := w.match(ctx)
+	c := w.conversation
+	c.manager.mu.Lock()
+	defer c.manager.mu.Unlock()
 
-func (h conversationHandler) HandleUpdate(b *gotgbot.Bot, ctx *ext.Context) error {
-	if h.handle == nil {
-		return nil
+	if response == (Response{}) || c.wait != w || w.delivered || c.waitError(w.ctx) != nil {
+		return ext.ContinueGroups
 	}
-	return h.handle(b, ctx)
+	w.delivered = true
+	w.response <- response
+	return nil
 }
 
-func (h conversationHandler) Name() string {
-	return h.name
+func (w *conversationWait) Name() string {
+	return w.name
 }

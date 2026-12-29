@@ -10,15 +10,13 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
-	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers"
-	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers/filters/callbackquery"
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/telegram/conversation"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
-func newPackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
+func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil || ctx.EffectiveUser == nil {
 		return nil
 	}
@@ -58,22 +56,14 @@ func newPackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	manager := ensureConversationManager(b)
-	if manager == nil {
-		sendMigrationNotice(b, ctx.EffectiveMessage.Chat.Id, int(ctx.EffectiveMessage.MessageId), i18n)
-		return nil
-	}
 	conv := manager.Start(ctx.EffectiveMessage.Chat.Id, ctx.EffectiveUser.Id, &conversation.ConversationOptions{
 		Timeout:       3 * time.Minute,
 		AbortKeywords: []string{"cancel", "abort", "stop"},
 	})
-	if conv == nil {
-		sendMigrationNotice(b, ctx.EffectiveMessage.Chat.Id, int(ctx.EffectiveMessage.MessageId), i18n)
-		return nil
-	}
 	defer conv.End()
 
-	titleMsg, err := conv.Ask(context.Background(), i18n("stickers-newpack-title-request"), &gotgbot.SendMessageOpts{
+	conversationCtx := context.Background()
+	titleMsg, err := conv.Ask(conversationCtx, i18n("stickers-newpack-title-request"), &gotgbot.SendMessageOpts{
 		ParseMode:       gotgbot.ParseModeHTML,
 		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 		ReplyMarkup:     gotgbot.ForceReply{ForceReply: true, Selective: true},
@@ -92,7 +82,7 @@ func newPackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	skipToken := fmt.Sprintf("newpackSkip:%d:%d", ctx.EffectiveUser.Id, time.Now().UnixNano())
-	emojiPrompt, err := b.SendMessage(chatID, i18n("stickers-newpack-emoji-request"), &gotgbot.SendMessageOpts{
+	emojiPrompt, err := conv.SendMessage(conversationCtx, i18n("stickers-newpack-emoji-request"), &gotgbot.SendMessageOpts{
 		ParseMode:       gotgbot.ParseModeHTML,
 		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 		ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{
@@ -100,16 +90,29 @@ func newPackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		}}},
 	})
 	if err != nil {
+		if promptID := conv.GetLastMessageID(); promptID != titlePromptID {
+			return handleConversationError(b, ctx, err, i18n, promptID, false)
+		}
 		return handleConversationError(b, ctx, err, i18n, titlePromptID, true)
 	}
+	if emojiPrompt == nil {
+		return handleConversationError(b, ctx, errors.New("no emoji prompt"), i18n, titlePromptID, true)
+	}
 
-	packEmoji, emojiReplyID, err := awaitEmojiOrSkip(b, ctx, emojiPrompt.MessageId, skipToken)
+	response, err := conv.AwaitMessageOrCallback(conversationCtx, emojiPrompt.MessageId, skipToken)
 	if err != nil {
 		return handleConversationError(b, ctx, err, i18n, emojiPrompt.MessageId, false)
 	}
 
-	if emojiReplyID > 0 {
-		_, _ = b.DeleteMessage(chatID, emojiReplyID, nil)
+	packEmoji := defaultStickerEmoji
+	if response.Callback != nil {
+		_, _ = b.AnswerCallbackQuery(response.Callback.Id, nil)
+	} else if msg := response.Message; msg != nil {
+		packEmoji = strings.TrimSpace(msg.GetText())
+		if packEmoji == "" {
+			packEmoji = strings.TrimSpace(msg.Caption)
+		}
+		_, _ = b.DeleteMessage(chatID, msg.MessageId, nil)
 	}
 	// Edit the emoji prompt to show "creating pack" status
 	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
@@ -179,72 +182,6 @@ func newPackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		}},
 	})
 	return nil
-}
-
-type emojiResult struct {
-	text  string
-	msgID int64
-}
-
-func awaitEmojiOrSkip(b *gotgbot.Bot, ctx *ext.Context, replyToMessageID int64, skipToken string) (string, int64, error) {
-	if convDispatcher == nil || ctx.EffectiveUser == nil || ctx.EffectiveChat == nil {
-		return "", 0, errors.New("conversation unavailable")
-	}
-
-	chatID := ctx.EffectiveChat.Id
-	userID := ctx.EffectiveUser.Id
-	msgCh := make(chan emojiResult, 1)
-	skipCh := make(chan struct{}, 1)
-
-	msgHandler := handlers.NewMessage(func(m *gotgbot.Message) bool {
-		return m != nil && m.Chat.Id == chatID && m.From != nil && m.From.Id == userID && m.ReplyToMessage != nil && m.ReplyToMessage.MessageId == replyToMessageID
-	}, func(_ *gotgbot.Bot, ectx *ext.Context) error {
-		if ectx.EffectiveMessage == nil {
-			return nil
-		}
-		text := strings.TrimSpace(ectx.EffectiveMessage.GetText())
-		if text == "" {
-			text = strings.TrimSpace(ectx.EffectiveMessage.Caption)
-		}
-		select {
-		case msgCh <- emojiResult{text: text, msgID: ectx.EffectiveMessage.MessageId}:
-		default:
-		}
-		return nil
-	})
-
-	skipHandler := handlers.NewCallback(callbackquery.Equal(skipToken), func(bot *gotgbot.Bot, ectx *ext.Context) error {
-		if ectx.CallbackQuery == nil || ectx.CallbackQuery.From.Id != userID {
-			return nil
-		}
-		_, _ = bot.AnswerCallbackQuery(ectx.CallbackQuery.Id, nil)
-		select {
-		case skipCh <- struct{}{}:
-		default:
-		}
-		return nil
-	})
-
-	const group = -99
-	convDispatcher.AddHandlerToGroup(msgHandler, group)
-	convDispatcher.AddHandlerToGroup(skipHandler, group)
-	defer convDispatcher.RemoveHandlerFromGroup(msgHandler.Name(), group)
-	defer convDispatcher.RemoveHandlerFromGroup(skipHandler.Name(), group)
-
-	timer := time.NewTimer(3 * time.Minute)
-	defer timer.Stop()
-
-	select {
-	case result := <-msgCh:
-		if strings.EqualFold(result.text, "cancel") || strings.EqualFold(result.text, "abort") || strings.EqualFold(result.text, "stop") {
-			return "", 0, conversation.ErrConversationAborted
-		}
-		return result.text, result.msgID, nil
-	case <-skipCh:
-		return defaultStickerEmoji, 0, nil
-	case <-timer.C:
-		return "", 0, conversation.ErrConversationTimeout
-	}
 }
 
 func generateStickerSetTitle(firstName, username string, packNum int) string {

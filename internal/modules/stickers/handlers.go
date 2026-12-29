@@ -20,12 +20,6 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/telegram/conversation"
 )
 
-var (
-	convDispatcher *ext.Dispatcher
-	convManager    *conversation.Manager
-	convOnce       sync.Once
-)
-
 var errNoStickerSetName = errors.New("no available pack names found")
 
 const (
@@ -40,15 +34,6 @@ var (
 	packSyncedAt      = make(map[int64]time.Time)
 	stickerHTTPClient = &http.Client{Timeout: 30 * time.Second}
 )
-
-func ensureConversationManager(b *gotgbot.Bot) *conversation.Manager {
-	convOnce.Do(func() {
-		if convDispatcher != nil {
-			convManager = conversation.NewManager(b, convDispatcher)
-		}
-	})
-	return convManager
-}
 
 func kangErrorMessage(i18n func(string, ...map[string]any) string, userID int64) (string, string) {
 	errorID := telegram.NewUserErrorID(userID)
@@ -106,14 +91,6 @@ func sendPrivateStartRequiredMessage(b *gotgbot.Bot, chatID, userID, replyTo int
 		opts.EphemeralMessageParameters = nil
 		_, _ = b.SendMessage(chatID, i18n("sticker-private-start-required"), opts)
 	}
-}
-
-func sendMigrationNotice(b *gotgbot.Bot, chatID int64, replyID int, i18n func(string, ...map[string]any) string) {
-	opts := &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML}
-	if replyID > 0 {
-		opts.ReplyParameters = &gotgbot.ReplyParameters{MessageId: int64(replyID)}
-	}
-	_, _ = b.SendMessage(chatID, i18n("stickers-migration-notice"), opts)
 }
 
 func handleConversationError(b *gotgbot.Bot, ctx *ext.Context, err error, i18n func(string, ...map[string]any) string, lastPromptID int64, deletePrompt bool) error {
@@ -205,11 +182,12 @@ func requirePrivateChat(b *gotgbot.Bot, ctx *ext.Context, i18n func(string, ...m
 	return false
 }
 
-func Load(dispatcher *ext.Dispatcher) {
-	convDispatcher = dispatcher
+func Load(dispatcher *ext.Dispatcher, manager *conversation.Manager) {
 	dispatcher.AddHandler(middleware.NewDisableableCommand("getsticker", getStickerHandler))
 	dispatcher.AddHandler(middleware.NewDisableableCommand("kang", kangStickerHandler))
-	dispatcher.AddHandler(middleware.NewDisableableCommand("newpack", newPackHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("newpack", func(b *gotgbot.Bot, ctx *ext.Context) error {
+		return newPackHandler(manager, b, ctx)
+	}))
 	dispatcher.AddHandler(middleware.NewDisableableCommand("mypacks", myPacksHandler))
 	dispatcher.AddHandler(middleware.NewDisableableCommand("switch", switchHandler))
 	dispatcher.AddHandler(middleware.NewDisableableCommand("delpack", delPackHandler))

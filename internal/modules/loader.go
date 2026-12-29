@@ -17,21 +17,22 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/modules/referral"
 	"github.com/ruizlenato/smudgelord/internal/modules/stickers"
 	"github.com/ruizlenato/smudgelord/internal/modules/sudoers"
+	"github.com/ruizlenato/smudgelord/internal/telegram/conversation"
 )
 
-var packageLoaders = map[string]func(*ext.Dispatcher){
-	"afk":      afk.Load,
-	"config":   config.Load,
-	"lastfm":   lastfm.Load,
-	"medias":   medias.Load,
-	"menu":     menu.Load,
-	"misc":     misc.Load,
-	"referral": referral.Load,
-	"stickers": stickers.Load,
-	"sudoers":  sudoers.Load,
-}
+func RegisterHandlers(dispatcher *ext.Dispatcher, manager *conversation.Manager) {
+	packageLoaders := map[string]func(*ext.Dispatcher){
+		"afk":      afk.Load,
+		"config":   config.Load,
+		"lastfm":   func(d *ext.Dispatcher) { lastfm.Load(d, manager) },
+		"medias":   medias.Load,
+		"menu":     func(d *ext.Dispatcher) { menu.Load(d, manager) },
+		"misc":     misc.Load,
+		"referral": referral.Load,
+		"stickers": func(d *ext.Dispatcher) { stickers.Load(d, manager) },
+		"sudoers":  sudoers.Load,
+	}
 
-func RegisterHandlers(dispatcher *ext.Dispatcher) {
 	moduleNames := make([]string, 0, len(packageLoaders))
 	for name := range packageLoaders {
 		moduleNames = append(moduleNames, name)

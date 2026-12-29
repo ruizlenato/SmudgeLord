@@ -18,6 +18,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/modules/misc"
 	"github.com/ruizlenato/smudgelord/internal/modules/referral"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
+	"github.com/ruizlenato/smudgelord/internal/telegram/conversation"
 )
 
 func createStartKeyboard(i18n func(string, ...map[string]any) string) gotgbot.InlineKeyboardMarkup {
@@ -27,7 +28,7 @@ func createStartKeyboard(i18n func(string, ...map[string]any) string) gotgbot.In
 	}}
 }
 
-func startHandler(b *gotgbot.Bot, ctx *ext.Context) error {
+func startHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil {
 		return nil
 	}
@@ -43,7 +44,7 @@ func startHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		case "privacy":
 			return privacyHandler(b, ctx)
 		case "setuser":
-			return lastfm.StartSetUser(b, ctx)
+			return lastfm.StartSetUser(manager, b, ctx)
 		case "donate":
 			return donateHandler(b, ctx)
 		}
@@ -350,10 +351,12 @@ func donateHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	return nil
 }
 
-func Load(dispatcher *ext.Dispatcher) {
+func Load(dispatcher *ext.Dispatcher, manager *conversation.Manager) {
 	dispatcher.AddHandler(handlers.NewChosenInlineResult(choseninlineresult.All, inlineSend))
 	dispatcher.AddHandlerToGroup(handlers.NewInlineQuery(nil, menuInline), 1)
-	dispatcher.AddHandler(handlers.NewCommand("start", startHandler))
+	dispatcher.AddHandler(handlers.NewCommand("start", func(b *gotgbot.Bot, ctx *ext.Context) error {
+		return startHandler(manager, b, ctx)
+	}))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Equal("start"), startCallback))
 	dispatcher.AddHandler(handlers.NewCommand("privacy", privacyHandler))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Equal("privacy"), privacyCallback))
