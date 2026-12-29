@@ -94,6 +94,16 @@ func (e *MediaUnavailableError) Error() string {
 	return fmt.Sprintf("media unavailable: %s (%s)", e.Status, e.Reason)
 }
 
+func collectResultCleanups(results []downloader.MediaResult) []func() {
+	cleanups := make([]func(), 0, len(results))
+	for _, result := range results {
+		if result.Cleanup != nil {
+			cleanups = append(cleanups, result.Cleanup)
+		}
+	}
+	return cleanups
+}
+
 func (h *Handler) processTwitterAPI(twitterData *TwitterAPIData) (downloader.PostInfo, func()) {
 	var invertMedia bool
 
@@ -123,12 +133,7 @@ func (h *Handler) processTwitterAPI(twitterData *TwitterAPIData) (downloader.Pos
 		return h.downloadMedia(twitterMedia, true)
 	})
 
-	var cleanups []func()
-	addCleanup := func(cleanup func()) {
-		if cleanup != nil {
-			cleanups = append(cleanups, cleanup)
-		}
-	}
+	cleanups := collectResultCleanups(results)
 
 	var unavailableReason string
 	for _, result := range results {
@@ -151,7 +156,6 @@ func (h *Handler) processTwitterAPI(twitterData *TwitterAPIData) (downloader.Pos
 			}
 			continue
 		}
-		addCleanup(result.Cleanup)
 		if result.Media != nil {
 			mediaItems[result.Index] = result.Media
 		}
@@ -648,16 +652,11 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 		quoteMediaPresent bool
 	)
 
-	addCleanup := func(cleanup func()) {
-		if cleanup != nil {
-			cleanups = append(cleanups, cleanup)
-		}
-	}
-
 	if twitterData.Tweet.Media != nil && len(twitterData.Tweet.Media.All) > 0 {
 		results := downloader.DownloadAllMedia(twitterData.Tweet.Media.All, func(index int, twitterMedia FxTwitterMedia) (gotgbot.InputMedia, func(), error) {
 			return h.downloadFxMedia(twitterMedia, index)
 		})
+		cleanups = append(cleanups, collectResultCleanups(results)...)
 		var mediaItems []gotgbot.InputMedia
 		for _, result := range results {
 			if result.Err != nil {
@@ -672,7 +671,6 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 					"Media Count", result.Index, "Error", result.Err.Error())
 				continue
 			}
-			addCleanup(result.Cleanup)
 			if result.Media != nil {
 				mediaItems = append(mediaItems, result.Media)
 			}
@@ -685,6 +683,7 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 		results := downloader.DownloadAllMedia(twitterData.Tweet.Quote.Media.All, func(index int, twitterMedia FxTwitterMedia) (gotgbot.InputMedia, func(), error) {
 			return h.downloadFxMedia(twitterMedia, index)
 		})
+		cleanups = append(cleanups, collectResultCleanups(results)...)
 		var mediaItems []gotgbot.InputMedia
 		for _, result := range results {
 			if result.Err != nil {
@@ -699,7 +698,6 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 					"Media Count", result.Index, "Error", result.Err.Error())
 				continue
 			}
-			addCleanup(result.Cleanup)
 			if result.Media != nil {
 				mediaItems = append(mediaItems, result.Media)
 			}

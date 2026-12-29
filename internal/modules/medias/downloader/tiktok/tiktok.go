@@ -39,6 +39,7 @@ var (
 
 	tikwmAPIURL = "https://tikwm.com/api/"
 
+	tikwmHTTPClient  = &http.Client{Timeout: 30 * time.Second}
 	refererTransport = &http.Transport{MaxConnsPerHost: 10}
 )
 
@@ -46,7 +47,7 @@ func (h *Handler) fetchTikTokDataTikWM() TikTokData {
 	form := url.Values{}
 	form.Set("url", fmt.Sprintf("https://www.tiktok.com/@_/video/%s", h.postID))
 
-	resp, err := http.PostForm(tikwmAPIURL, form)
+	resp, err := tikwmHTTPClient.PostForm(tikwmAPIURL, form)
 	if err != nil {
 		slog.Debug("TikTok: TikWM request failed", "Post", h.postID, "Error", err)
 		return nil
@@ -393,6 +394,7 @@ func (h *Handler) scrapeWebData() {
 	client := &http.Client{
 		Jar:       jar,
 		Transport: refererTransport,
+		Timeout:   30 * time.Second,
 	}
 
 	webURL := fmt.Sprintf("https://www.tiktok.com/@_/video/%s", h.postID)
@@ -492,8 +494,21 @@ func (h *Handler) extractFromWebData(body []byte) TikTokData {
 
 func (h *Handler) convertWebData(item WebItemStruct) TikTokData {
 	awemeType := 0
+	var imagePostInfo ImagePostInfo
 	if item.ImagePost != nil {
 		awemeType = 2
+		images := make([]Image, 0, len(item.ImagePost.Images))
+		for _, img := range item.ImagePost.Images {
+			if len(img.DisplayImage.URLList) == 0 {
+				continue
+			}
+			images = append(images, Image{
+				DisplayImage: Cover{
+					URLList: img.DisplayImage.URLList,
+				},
+			})
+		}
+		imagePostInfo.Images = images
 	}
 
 	playAddr := extractVideoURLs(item.Video)
@@ -501,9 +516,10 @@ func (h *Handler) convertWebData(item WebItemStruct) TikTokData {
 	cover := extractCoverURLs(item.Video)
 
 	aweme := Aweme{
-		AwemeID:   item.ID,
-		Desc:      &item.Desc,
-		AwemeType: awemeType,
+		AwemeID:       item.ID,
+		Desc:          &item.Desc,
+		AwemeType:     awemeType,
+		ImagePostInfo: imagePostInfo,
 		Author: Author{
 			Nickname: &item.Author.Nickname,
 			UniqueID: item.Author.UniqueID,
@@ -962,6 +978,7 @@ func (h *Handler) fetchWithReferer(url, referer string) ([]byte, error) {
 
 	client := &http.Client{
 		Transport: refererTransport,
+		Timeout:   30 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 0 && h.cookies != "" {
 				req.Header.Set("Cookie", h.cookies)
@@ -1003,6 +1020,7 @@ func (h *Handler) fetchStreamWithReferer(url, referer string) (io.ReadCloser, fu
 
 	client := &http.Client{
 		Transport: refererTransport,
+		Timeout:   30 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 0 && h.cookies != "" {
 				req.Header.Set("Cookie", h.cookies)

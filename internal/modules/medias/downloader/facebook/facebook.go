@@ -419,6 +419,7 @@ func extractVideoID(text string) string {
 }
 
 var shortLinkClient = &http.Client{
+	Timeout: 15 * time.Second,
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return http.ErrUseLastResponse

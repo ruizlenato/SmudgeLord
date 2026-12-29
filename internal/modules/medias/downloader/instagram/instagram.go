@@ -96,9 +96,11 @@ func (h *Handler) setPostID(url string) bool {
 	}
 	defer response.Body.Close()
 
-	if matches := postIDRegex.FindStringSubmatch(response.Request.URL.User.String()); len(matches) > 1 {
-		h.postID = matches[1]
-		return true
+	if response.Request != nil && response.Request.URL != nil {
+		if matches := postIDRegex.FindStringSubmatch(response.Request.URL.String()); len(matches) > 1 {
+			h.postID = matches[1]
+			return true
+		}
 	}
 
 	return false
@@ -215,46 +217,48 @@ func (h *Handler) getEmbedData() InstagramData {
 	mediaTypeData := mediaTypeRegex.FindAllStringSubmatch(string(body), -1)
 	if instagramData == nil && len(mediaTypeData) > 0 && len(mediaTypeData[0]) > 1 && mediaTypeData[0][1] == "GraphImage" {
 		mainMediaData := mainMediaRegex.FindAllStringSubmatch(string(body), -1)
-		mainMediaURL := (strings.ReplaceAll(mainMediaData[0][2], "amp;", ""))
+		if len(mainMediaData) > 0 && len(mainMediaData[0]) > 2 {
+			mainMediaURL := strings.ReplaceAll(mainMediaData[0][2], "amp;", "")
 
-		var caption string
-		var owner string
-		captionData := captionRegex.FindAllStringSubmatch(string(body), -1)
+			var caption string
+			var owner string
+			captionData := captionRegex.FindAllStringSubmatch(string(body), -1)
 
-		if len(captionData) > 0 && len(captionData[0]) > 2 {
-			captionText := strings.ReplaceAll(captionData[0][3], "<br />", "\n")
-			owner = strings.TrimSpace(htmlTagRegex.ReplaceAllString(captionData[0][2], ""))
-			caption = strings.TrimSpace(htmlTagRegex.ReplaceAllString(captionText, ""))
-		}
+			if len(captionData) > 0 && len(captionData[0]) > 3 {
+				captionText := strings.ReplaceAll(captionData[0][3], "<br />", "\n")
+				owner = strings.TrimSpace(htmlTagRegex.ReplaceAllString(captionData[0][2], ""))
+				caption = strings.TrimSpace(htmlTagRegex.ReplaceAllString(captionText, ""))
+			}
 
-		instagramData = &struct {
-			ShortcodeMedia *ShortcodeMedia `json:"shortcode_media"`
-			Data           struct {
-				XDTShortcodeMedia *ShortcodeMedia `json:"xdt_shortcode_media"`
-			} `json:"data,omitempty"`
-			Status string `json:"status"`
-		}{
-			ShortcodeMedia: &ShortcodeMedia{
-				Typename:   "GraphImage",
-				DisplayURL: mainMediaURL,
-				EdgeMediaToCaption: EdgeMediaToCaption{
-					Edges: []Edges{
-						{Node: struct {
-							Typename         string             `json:"__typename"`
-							Text             string             `json:"text"`
-							ID               string             `json:"id"`
-							Shortcode        string             `json:"shortcode"`
-							CommenterCount   int                `json:"commenter_count"`
-							Dimensions       Dimensions         `json:"dimensions"`
-							DisplayResources []DisplayResources `json:"display_resources"`
-							IsVideo          bool               `json:"is_video"`
-							VideoURL         string             `json:"video_url,omitempty"`
-							DisplayURL       string             `json:"display_url"`
-						}{Text: caption}},
+			instagramData = &struct {
+				ShortcodeMedia *ShortcodeMedia `json:"shortcode_media"`
+				Data           struct {
+					XDTShortcodeMedia *ShortcodeMedia `json:"xdt_shortcode_media"`
+				} `json:"data,omitempty"`
+				Status string `json:"status"`
+			}{
+				ShortcodeMedia: &ShortcodeMedia{
+					Typename:   "GraphImage",
+					DisplayURL: mainMediaURL,
+					EdgeMediaToCaption: EdgeMediaToCaption{
+						Edges: []Edges{
+							{Node: struct {
+								Typename         string             `json:"__typename"`
+								Text             string             `json:"text"`
+								ID               string             `json:"id"`
+								Shortcode        string             `json:"shortcode"`
+								CommenterCount   int                `json:"commenter_count"`
+								Dimensions       Dimensions         `json:"dimensions"`
+								DisplayResources []DisplayResources `json:"display_resources"`
+								IsVideo          bool               `json:"is_video"`
+								VideoURL         string             `json:"video_url,omitempty"`
+								DisplayURL       string             `json:"display_url"`
+							}{Text: caption}},
+						},
 					},
+					Owner: Owner{Username: owner},
 				},
-				Owner: Owner{Username: owner},
-			},
+			}
 		}
 	}
 

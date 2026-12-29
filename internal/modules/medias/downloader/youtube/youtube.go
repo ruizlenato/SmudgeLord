@@ -4,6 +4,7 @@ package youtube
 import (
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -690,7 +691,7 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 			Height:            int64(format.Height),
 			SupportsStreaming: true,
 		}},
-		Caption: fmt.Sprintf("<b>%s:</b> %s", video.Author, video.Title),
+		Caption: fmt.Sprintf("<b>%s:</b> %s", html.EscapeString(video.Author), html.EscapeString(video.Title)),
 		Cleanup: mergedCleanup,
 	}
 }

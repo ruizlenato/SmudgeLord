@@ -37,9 +37,11 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return downloader.NewUnavailablePostInfo(handler.postID)
 	}
 
-	if strings.HasPrefix(graphQLData.Data.Data.Edges[0].Node.ThreadItems[0].Post.TextPostAppInfo.LinkPreviewAttachment.DisplayURL, "instagram.com") {
-		return instagram.Handle(graphQLData.Data.Data.Edges[0].Node.ThreadItems[0].Post.TextPostAppInfo.LinkPreviewAttachment.URL, downloader.Options{})
+	post := graphQLData.Data.Data.Edges[0].Node.ThreadItems[0].Post
+	if strings.HasPrefix(post.TextPostAppInfo.LinkPreviewAttachment.DisplayURL, "instagram.com") {
+		return instagram.Handle(post.TextPostAppInfo.LinkPreviewAttachment.URL, downloader.Options{})
 	}
+	handler.username = post.User.Username
 
 	medias, cleanup := handler.processMedia(graphQLData)
 
@@ -50,7 +52,6 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		Cleanup: cleanup,
 	}
 
-	post := graphQLData.Data.Data.Edges[0].Node.ThreadItems[0].Post
 	if post.TextPostAppInfo.ShareInfo != nil && post.TextPostAppInfo.ShareInfo.QuotedPost != nil {
 		article, articleCleanup := handler.buildArticle(graphQLData, postInfo.Medias)
 		if article != nil {
@@ -60,6 +61,9 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	}
 
 	if len(postInfo.Medias) == 0 && postInfo.Article == nil {
+		if postInfo.Cleanup != nil {
+			postInfo.Cleanup()
+		}
 		return downloader.NewNoMediaPostInfo(handler.postID)
 	}
 
@@ -290,7 +294,10 @@ func (h *Handler) handleCarousel(post Post) ([]gotgbot.InputMedia, func()) {
 
 	results := downloader.DownloadAllMedia(*post.CarouselMedia, func(index int, threadsMedia CarouselMedia) (gotgbot.InputMedia, func(), error) {
 		filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Threads_%d_%s_%s", index, h.username, h.postID))
-		if threadsMedia.VideoVersions == nil {
+		if len(threadsMedia.VideoVersions) == 0 {
+			if len(threadsMedia.ImageVersions.Candidates) == 0 {
+				return nil, nil, fmt.Errorf("no image candidates available")
+			}
 			stream, cleanup, err := downloader.FetchStreamFromURL(threadsMedia.ImageVersions.Candidates[0].URL)
 			if err != nil {
 				return nil, nil, err
@@ -303,27 +310,28 @@ func (h *Handler) handleCarousel(post Post) ([]gotgbot.InputMedia, func()) {
 			return nil, nil, err
 		}
 
-		thumbnail, thumbErr := downloader.FetchBytesFromURL(threadsMedia.ImageVersions.Candidates[0].URL)
-		if thumbErr != nil {
-			if cleanup != nil {
-				cleanup()
-			}
-			return nil, nil, thumbErr
-		}
-
 		videoMedia := &gotgbot.InputMediaVideo{
 			Media:             downloader.InputFileFromReader(filename, stream),
 			Width:             int64(threadsMedia.OriginalWidth),
 			Height:            int64(threadsMedia.OriginalHeight),
 			SupportsStreaming: true,
 		}
-		if thumbnail != nil {
-			if thumbnailBytes, resizeErr := utils.ResizeThumbnail(thumbnail); resizeErr != nil {
-				slog.Error("Failed to resize thumbnail",
-					"Post Info", []string{h.username, h.postID},
-					"Error", resizeErr.Error())
-			} else {
-				videoMedia.Thumbnail = downloader.InputFileFromBytes(filename, thumbnailBytes)
+		if len(threadsMedia.ImageVersions.Candidates) > 0 {
+			thumbnail, thumbErr := downloader.FetchBytesFromURL(threadsMedia.ImageVersions.Candidates[0].URL)
+			if thumbErr != nil {
+				if cleanup != nil {
+					cleanup()
+				}
+				return nil, nil, thumbErr
+			}
+			if thumbnail != nil {
+				if thumbnailBytes, resizeErr := utils.ResizeThumbnail(thumbnail); resizeErr != nil {
+					slog.Info("Failed to resize thumbnail",
+						"Post Info", []string{h.username, h.postID},
+						"Error", resizeErr.Error())
+				} else if len(thumbnailBytes) > 0 {
+					videoMedia.Thumbnail = downloader.InputFileFromBytes(filename, thumbnailBytes)
+				}
 			}
 		}
 
@@ -362,6 +370,9 @@ func (h *Handler) handleCarousel(post Post) ([]gotgbot.InputMedia, func()) {
 }
 
 func (h *Handler) handleVideo(post Post) ([]gotgbot.InputMedia, func()) {
+	if len(post.VideoVersions) == 0 {
+		return nil, nil
+	}
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Threads_%s_%s", h.username, h.postID))
 	file, cleanup, err := downloader.FetchStreamFromURL(post.VideoVersions[0].URL)
 	if err != nil {
@@ -371,34 +382,42 @@ func (h *Handler) handleVideo(post Post) ([]gotgbot.InputMedia, func()) {
 		return nil, nil
 	}
 
-	thumbnail, err := downloader.FetchBytesFromURL(post.ImageVersions.Candidates[0].URL)
-	if err != nil {
-		if cleanup != nil {
-			cleanup()
-		}
-		slog.Error("Failed to download thumbnail",
-			"Post Info", []string{h.username, h.postID},
-			"Error", err.Error())
-		return nil, nil
-	}
-
-	thumbnail, err = utils.ResizeThumbnail(thumbnail)
-	if err != nil {
-		slog.Error("Failed to resize thumbnail",
-			"Post Info", []string{h.username, h.postID},
-			"Error", err.Error())
-	}
-
-	return []gotgbot.InputMedia{&gotgbot.InputMediaVideo{
+	videoMedia := &gotgbot.InputMediaVideo{
 		Media:             downloader.InputFileFromReader(filename, file),
-		Thumbnail:         downloader.InputFileFromBytes(filename, thumbnail),
 		Width:             int64(post.OriginalWidth),
 		Height:            int64(post.OriginalHeight),
 		SupportsStreaming: true,
-	}}, cleanup
+	}
+
+	if len(post.ImageVersions.Candidates) > 0 {
+		thumbnail, err := downloader.FetchBytesFromURL(post.ImageVersions.Candidates[0].URL)
+		if err != nil {
+			if cleanup != nil {
+				cleanup()
+			}
+			slog.Error("Failed to download thumbnail",
+				"Post Info", []string{h.username, h.postID},
+				"Error", err.Error())
+			return nil, nil
+		}
+
+		resized, err := utils.ResizeThumbnail(thumbnail)
+		if err != nil {
+			slog.Info("Failed to resize thumbnail",
+				"Post Info", []string{h.username, h.postID},
+				"Error", err.Error())
+		} else if len(resized) > 0 {
+			videoMedia.Thumbnail = downloader.InputFileFromBytes(filename, resized)
+		}
+	}
+
+	return []gotgbot.InputMedia{videoMedia}, cleanup
 }
 
 func (h *Handler) handleImage(post Post) ([]gotgbot.InputMedia, func()) {
+	if len(post.ImageVersions.Candidates) == 0 {
+		return nil, nil
+	}
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Threads_%s_%s", h.username, h.postID))
 	file, cleanup, err := downloader.FetchStreamFromURL(post.ImageVersions.Candidates[0].URL)
 	if err != nil {

@@ -53,6 +53,9 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	}
 
 	if len(postInfo.Medias) == 0 && postInfo.Article == nil {
+		if postInfo.Cleanup != nil {
+			postInfo.Cleanup()
+		}
 		return downloader.NewNoMediaPostInfo(handler.postID)
 	}
 
@@ -151,7 +154,11 @@ func parseResolution(resolution string) (int, int, error) {
 
 func getPlaylistAndThumbnailURLs(data BlueskyData) (string, string) {
 	if data.Thread.Post.Embed.Playlist != nil {
-		return *data.Thread.Post.Embed.Playlist, *data.Thread.Post.Embed.Thumbnail
+		thumbnail := ""
+		if data.Thread.Post.Embed.Thumbnail != nil {
+			thumbnail = *data.Thread.Post.Embed.Thumbnail
+		}
+		return *data.Thread.Post.Embed.Playlist, thumbnail
 	}
 	return data.Thread.Post.Embed.Media.Playlist, data.Thread.Post.Embed.Media.Thumbnail
 }
@@ -197,6 +204,9 @@ func (h *Handler) handleVideoFromURLs(playlistURL, thumbnailURL string) ([]gotgb
 		if highestBandwidthVariant == nil || variant.Bandwidth > highestBandwidthVariant.Bandwidth {
 			highestBandwidthVariant = variant
 		}
+	}
+	if highestBandwidthVariant == nil {
+		return nil, nil
 	}
 
 	url := fmt.Sprintf("%s://%s%s/%s",
@@ -327,6 +337,9 @@ func (h *Handler) buildArticle(data BlueskyData, mainMedias []gotgbot.InputMedia
 	htmlBuilder.WriteString("</blockquote>\n")
 
 	if len(mediaList) == 0 {
+		if quoteCleanup != nil {
+			quoteCleanup()
+		}
 		return nil, nil
 	}
 

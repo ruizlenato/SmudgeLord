@@ -614,7 +614,7 @@ func BuildAbsoluteURL(base *url.URL, uri string) string {
 }
 
 func buildSegmentURL(m3u8URL *url.URL, segment *m3u8.MediaSegment) string {
-	return fmt.Sprintf("%s://%s%s/%s", m3u8URL.Scheme, m3u8URL.Host, path.Dir(m3u8URL.Path), segment.URI)
+	return BuildAbsoluteURL(m3u8URL, segment.URI)
 }
 
 func downloadSegment(segmentURL string, client *http.Client, anubisSolver AnubisSolver) (string, error) {
