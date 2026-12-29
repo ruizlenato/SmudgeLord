@@ -897,43 +897,6 @@ func normalizeShowCaptionAboveMedia(medias []gotgbot.InputMedia) {
 	}
 }
 
-type downloadFlight struct {
-	done   chan struct{}
-	result downloadResult
-}
-
-type downloadResult struct {
-	postInfo downloader.PostInfo
-	noMedia  bool
-	retry    bool
-}
-
-var (
-	inFlightMu        sync.Mutex
-	inFlightDownloads = map[string]*downloadFlight{}
-)
-
-const downloadWaitTimeout = 2 * time.Minute
-
-func acquireDownload(url string) (leader bool, flight *downloadFlight) {
-	inFlightMu.Lock()
-	defer inFlightMu.Unlock()
-	if f, ok := inFlightDownloads[url]; ok {
-		return false, f
-	}
-	f := &downloadFlight{done: make(chan struct{})}
-	inFlightDownloads[url] = f
-	return true, f
-}
-
-func completeDownload(url string, f *downloadFlight, result downloadResult) {
-	f.result = result
-	inFlightMu.Lock()
-	delete(inFlightDownloads, url)
-	inFlightMu.Unlock()
-	close(f.done)
-}
-
 func mediaDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil || !shouldProcessMedia(ctx.EffectiveMessage) {
 		return nil
@@ -952,91 +915,40 @@ func mediaDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	leader, flight := acquireDownload(url)
-	if leader {
-		completeDownload(url, flight, downloadAndSend(b, ctx, url, i18n))
-		return nil
-	}
-
-	select {
-	case <-flight.done:
-	case <-time.After(downloadWaitTimeout):
-		downloadAndSend(b, ctx, url, i18n)
-		return nil
-	}
-
-	result := flight.result
-	if result.retry {
-		downloadAndSend(b, ctx, url, i18n)
-		return nil
-	}
-	if result.noMedia {
-		handleNoMediaNotice(b, ctx, result.postInfo, i18n)
-		return nil
-	}
-	cached, err := downloader.GetMediaCache(result.postInfo.ID)
-	if err != nil {
-		downloadAndSend(b, ctx, url, i18n)
-		return nil
-	}
-	if len(cached.Medias) > 0 {
-		if !prepareCaption(&cached, url, i18n) {
-			return nil
-		}
-	}
-	sendMedia(b, ctx, cached, url, i18n)
+	downloadAndSend(b, ctx, url, i18n)
 	return nil
 }
 
-func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(string, ...map[string]any) string) downloadResult {
-	if ctx.EffectiveMessage != nil && !canPostInChat(b, &ctx.EffectiveMessage.Chat) {
-		return downloadResult{}
-	}
-
-	postInfo := processMedia(url, downloader.Options{BotPremium: b.User.IsPremium})
-	defer func() {
-		if postInfo.Cleanup != nil {
-			postInfo.Cleanup()
+func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(string, ...map[string]any) string) bool {
+	postInfo, release, err := acquireSharedPost(downloader.ShutdownContext(), url, func() downloader.PostInfo {
+		return processMedia(url, downloader.Options{BotPremium: b.User.IsPremium})
+	})
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			slog.Error("Couldn't prepare shared media", "error", err)
 		}
-	}()
+		return false
+	}
+	defer release()
 
 	if len(postInfo.Medias) == 0 && postInfo.Article == nil {
 		handleNoMediaNotice(b, ctx, postInfo, i18n)
-		return downloadResult{postInfo: postInfo, noMedia: true}
+		return false
 	}
 
-	if len(postInfo.Medias) > 0 {
-		if !prepareCaption(&postInfo, url, i18n) {
-			return downloadResult{postInfo: postInfo, noMedia: true}
-		}
+	if len(postInfo.Medias) > 0 && !prepareCaption(&postInfo, url, i18n) {
+		return false
 	}
 
 	allSent, complete := sendMedia(b, ctx, postInfo, url, i18n)
 	if !complete {
-		return downloadResult{retry: true}
+		return false
 	}
 
-	cacheSkipped := false
-	if err := downloader.SetMediaCache(allSent, postInfo); err != nil {
-		if errors.Is(err, downloader.ErrNoCacheableMedia) {
-			cacheSkipped = true
-		} else {
-			slog.Error("Couldn't set media cache", "error", err)
-		}
+	if err := downloader.SetMediaCache(allSent, postInfo); err != nil && !errors.Is(err, downloader.ErrNoCacheableMedia) {
+		slog.Error("Couldn't set media cache", "error", err)
 	}
-
-	cached, err := downloader.GetMediaCache(postInfo.ID)
-	if err != nil {
-		if cacheSkipped {
-			slog.Info("downloadAndSend: cache unavailable after send, waiters will re-download",
-				"postID", postInfo.ID, "error", err)
-		} else {
-			slog.Warn("downloadAndSend: cache unavailable after send, waiters will re-download",
-				"postID", postInfo.ID, "error", err)
-		}
-		return downloadResult{retry: true}
-	}
-	return downloadResult{postInfo: cached}
+	return true
 }
 
 func deleteLinkMessageIfEnabled(b *gotgbot.Bot, chat gotgbot.Chat, messageID int64) {
