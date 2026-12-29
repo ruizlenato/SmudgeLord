@@ -34,10 +34,9 @@ func youtubeDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	} else if fields := strings.Fields(ctx.EffectiveMessage.Text); len(fields) > 1 {
 		videoURL = fields[1]
 	} else {
-		sendMessageWithEphemeralFallback(b, ctx.EffectiveMessage.Chat.Id, i18n("youtube-no-url"), &gotgbot.SendMessageOpts{
-			ParseMode:                  gotgbot.ParseModeHTML,
-			ReplyParameters:            &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
-			EphemeralMessageParameters: ephemeralParams(ctx),
+		_ = telegram.SendEphemeralText(context.Background(), b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), telegram.PublicFallbackForNonPersonalContent, i18n("youtube-no-url"), &gotgbot.SendMessageOpts{
+			ParseMode:       gotgbot.ParseModeHTML,
+			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 		})
 		return nil
 	}
@@ -51,20 +50,18 @@ func youtubeDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		} else if youtube.IsUnavailableError(err) {
 			msgKey = "media-unavailable"
 		}
-		sendMessageWithEphemeralFallback(b, ctx.EffectiveMessage.Chat.Id, i18n(msgKey), &gotgbot.SendMessageOpts{
-			ParseMode:                  gotgbot.ParseModeHTML,
-			ReplyParameters:            &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
-			EphemeralMessageParameters: ephemeralParams(ctx),
+		_ = telegram.SendEphemeralText(context.Background(), b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), telegram.PublicFallbackForNonPersonalContent, i18n(msgKey), &gotgbot.SendMessageOpts{
+			ParseMode:       gotgbot.ParseModeHTML,
+			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 		})
 		return nil
 	}
 	videoStream := youtube.GetBestQualityVideoStream(video.Formats.Type("video/mp4"))
 	audioStream, audioErr := youtube.GetAudioFormat(video)
 	if videoStream.ItagNo == 0 || audioErr != nil {
-		sendMessageWithEphemeralFallback(b, ctx.EffectiveMessage.Chat.Id, i18n("youtube-invalid-url"), &gotgbot.SendMessageOpts{
-			ParseMode:                  gotgbot.ParseModeHTML,
-			ReplyParameters:            &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
-			EphemeralMessageParameters: ephemeralParams(ctx),
+		_ = telegram.SendEphemeralText(context.Background(), b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), telegram.PublicFallbackForNonPersonalContent, i18n("youtube-invalid-url"), &gotgbot.SendMessageOpts{
+			ParseMode:       gotgbot.ParseModeHTML,
+			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 		})
 		return nil
 	}

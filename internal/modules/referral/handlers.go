@@ -132,33 +132,32 @@ func referralHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil || ctx.EffectiveUser == nil {
 		return nil
 	}
-	if err := sendPanel(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveUser.Id, localization.Get(ctx), nil); err != nil {
+	if err := sendPanel(b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), localization.Get(ctx)); err != nil {
 		slog.Error("Couldn't send referral panel", "ChatID", ctx.EffectiveMessage.Chat.Id, "Error", err.Error())
 	}
 	return nil
 }
 
 func referralPanelCallback(b *gotgbot.Bot, ctx *ext.Context) error {
-	if ctx.CallbackQuery == nil {
+	if ctx.CallbackQuery == nil || ctx.CallbackQuery.From.Id <= 0 || ctx.CallbackQuery.From.IsBot {
 		return nil
 	}
 	userID := ctx.CallbackQuery.From.Id
 	i18n := localization.GetForUser(userID)
 
-	chatID := userID
-	var ephemeral *gotgbot.EphemeralMessageParameters
+	target := telegram.EphemeralTarget{
+		Chat:            gotgbot.Chat{Id: userID, Type: gotgbot.ChatTypePrivate},
+		RecipientUserID: userID,
+	}
 	if ctx.CallbackQuery.Message != nil {
 		chat := ctx.CallbackQuery.Message.GetChat()
 		if telegram.IsGroupLikeChat(chat.Type) {
-			chatID = chat.Id
-			ephemeral = &gotgbot.EphemeralMessageParameters{
-				ReceiverUserId:  userID,
-				CallbackQueryId: ctx.CallbackQuery.Id,
-			}
+			target.Chat = chat
+			target.CallbackQueryID = ctx.CallbackQuery.Id
 		}
 	}
 
-	if err := sendPanel(b, chatID, userID, i18n, ephemeral); err != nil {
+	if err := sendPanel(b, target, i18n); err != nil {
 		_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
 			Text: i18n("referral-panel-failed"), ShowAlert: true,
 		})
@@ -187,10 +186,14 @@ func ShowPanel(b *gotgbot.Bot, ctx *ext.Context) bool {
 		return false
 	}
 
-	return sendPanel(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveUser.Id, localization.Get(ctx), nil) == nil
+	return sendPanel(b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), localization.Get(ctx)) == nil
 }
 
-func sendPanel(b *gotgbot.Bot, chatID, userID int64, i18n func(string, ...map[string]any) string, ephemeral *gotgbot.EphemeralMessageParameters) error {
+func sendPanel(b *gotgbot.Bot, target telegram.EphemeralTarget, i18n func(string, ...map[string]any) string) error {
+	userID := target.RecipientUserID
+	if userID <= 0 {
+		return telegram.ErrMissingEphemeralRecipient
+	}
 	count := countReferrals(userID)
 	link := Link(b.User.Username, userID)
 
@@ -203,8 +206,5 @@ func sendPanel(b *gotgbot.Bot, chatID, userID int64, i18n func(string, ...map[st
 		telegram.RichMessageButton(i18n("referral-share-button"), "primary", "url", "url", "https://t.me/share/url?url="+url.QueryEscape(link)),
 	)
 
-	_, err := b.SendRichMessageWithContext(context.Background(), chatID, gotgbot.InputRichMessage{Html: body}, &gotgbot.SendRichMessageOpts{
-		EphemeralMessageParameters: ephemeral,
-	})
-	return err
+	return telegram.SendEphemeralRich(context.Background(), b, target, telegram.EphemeralOnly, gotgbot.InputRichMessage{Html: body}, nil)
 }

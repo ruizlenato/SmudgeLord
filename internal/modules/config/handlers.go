@@ -2,6 +2,7 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -18,23 +19,6 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/telegram"
 )
 
-func sendEphemeralNotice(b *gotgbot.Bot, ctx *ext.Context, text string) {
-	opts := &gotgbot.SendMessageOpts{
-		ParseMode:       gotgbot.ParseModeHTML,
-		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
-	}
-	if ctx.EffectiveMessage.From != nil {
-		opts.EphemeralMessageParameters = &gotgbot.EphemeralMessageParameters{
-			ReceiverUserId: ctx.EffectiveMessage.From.Id,
-		}
-	}
-	if _, err := b.SendMessage(ctx.EffectiveChat.Id, text, opts); err != nil && opts.EphemeralMessageParameters != nil {
-		slog.Info("Couldn't send ephemeral message, falling back to a regular one", "ChatID", ctx.EffectiveChat.Id, "Error", err.Error())
-		opts.EphemeralMessageParameters = nil
-		_, _ = b.SendMessage(ctx.EffectiveChat.Id, text, opts)
-	}
-}
-
 func requireGroupAdminMessage(b *gotgbot.Bot, ctx *ext.Context) bool {
 	var userID int64
 	if ctx.EffectiveMessage.From != nil {
@@ -44,7 +28,10 @@ func requireGroupAdminMessage(b *gotgbot.Bot, ctx *ext.Context) bool {
 		return true
 	}
 	i18n := localization.Get(ctx)
-	sendEphemeralNotice(b, ctx, i18n("only-admins"))
+	_ = telegram.SendEphemeralText(context.Background(), b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), telegram.PublicFallbackForNonPersonalContent, i18n("only-admins"), &gotgbot.SendMessageOpts{
+		ParseMode:       gotgbot.ParseModeHTML,
+		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
+	})
 	return false
 }
 

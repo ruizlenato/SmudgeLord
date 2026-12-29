@@ -97,10 +97,9 @@ func mediaDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	i18n := localization.Get(ctx)
 	url, found := extractURL(msg.Text)
 	if !found {
-		sendMessageWithEphemeralFallback(b, msg.Chat.Id, i18n("no-link-provided"), &gotgbot.SendMessageOpts{
-			ParseMode:                  gotgbot.ParseModeHTML,
-			ReplyParameters:            &gotgbot.ReplyParameters{MessageId: msg.MessageId},
-			EphemeralMessageParameters: ephemeralParams(ctx),
+		_ = telegram.SendEphemeralText(context.Background(), b, telegram.EphemeralTargetForMessage(msg), telegram.PublicFallbackForNonPersonalContent, i18n("no-link-provided"), &gotgbot.SendMessageOpts{
+			ParseMode:       gotgbot.ParseModeHTML,
+			ReplyParameters: &gotgbot.ReplyParameters{MessageId: msg.MessageId},
 		})
 		return nil
 	}

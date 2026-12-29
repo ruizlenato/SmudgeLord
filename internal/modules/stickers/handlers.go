@@ -2,6 +2,7 @@
 package stickers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -71,26 +72,17 @@ func isPrivateStartRequiredError(err error) bool {
 	)
 }
 
-func sendPrivateStartRequiredMessage(b *gotgbot.Bot, chatID, userID, replyTo int64, i18n func(string, ...map[string]any) string) {
+func sendPrivateStartRequiredMessage(b *gotgbot.Bot, target telegram.EphemeralTarget, replyTo int64, i18n func(string, ...map[string]any) string) {
 	opts := &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML}
 	if replyTo > 0 {
 		opts.ReplyParameters = &gotgbot.ReplyParameters{MessageId: replyTo}
-	}
-	if userID > 0 && chatID != userID {
-		opts.EphemeralMessageParameters = &gotgbot.EphemeralMessageParameters{
-			ReceiverUserId: userID,
-		}
 	}
 	if b.User.Username != "" {
 		opts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{
 			Text: i18n("sticker-private-start-button"), Url: fmt.Sprintf("https://t.me/%s?start=stickers", b.User.Username),
 		}}}}
 	}
-	if _, err := b.SendMessage(chatID, i18n("sticker-private-start-required"), opts); err != nil && opts.EphemeralMessageParameters != nil {
-		slog.Info("Couldn't send ephemeral message, falling back to a regular one", "ChatID", chatID, "Error", err.Error())
-		opts.EphemeralMessageParameters = nil
-		_, _ = b.SendMessage(chatID, i18n("sticker-private-start-required"), opts)
-	}
+	_ = telegram.SendEphemeralText(context.Background(), b, target, telegram.EphemeralOnly, i18n("sticker-private-start-required"), opts)
 }
 
 func handleConversationError(b *gotgbot.Bot, ctx *ext.Context, err error, i18n func(string, ...map[string]any) string, lastPromptID int64, deletePrompt bool) error {

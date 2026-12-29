@@ -12,6 +12,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/telegram/conversation"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -143,7 +144,7 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	if err != nil {
 		if isPrivateStartRequiredError(err) {
 			_, _ = b.DeleteMessage(chatID, emojiPrompt.MessageId, nil)
-			sendPrivateStartRequiredMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveUser.Id, ctx.EffectiveMessage.MessageId, i18n)
+			sendPrivateStartRequiredMessage(b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), ctx.EffectiveMessage.MessageId, i18n)
 			return nil
 		}
 		sendKangErrorMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, ctx.EffectiveUser.Id, i18n, "Couldn't upload sticker file", err)
@@ -158,7 +159,7 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	if err != nil {
 		if isPrivateStartRequiredError(err) {
 			_, _ = b.DeleteMessage(chatID, emojiPrompt.MessageId, nil)
-			sendPrivateStartRequiredMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveUser.Id, ctx.EffectiveMessage.MessageId, i18n)
+			sendPrivateStartRequiredMessage(b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), ctx.EffectiveMessage.MessageId, i18n)
 			return nil
 		}
 		sendKangErrorMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, ctx.EffectiveUser.Id, i18n, "Couldn't create sticker set", err)

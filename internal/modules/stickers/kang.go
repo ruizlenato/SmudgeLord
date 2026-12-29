@@ -14,6 +14,7 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/database/cache"
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -72,7 +73,7 @@ func kangStickerHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		UserID:        userID,
 		UserFirstName: ctx.EffectiveUser.FirstName,
 		UserUsername:  ctx.EffectiveUser.Username,
-		ChatID:        chatID,
+		NoticeTarget:  telegram.EphemeralTargetForMessage(ctx.EffectiveMessage),
 		MessageID:     messageID,
 		KnownSets:     knownSets,
 	}, *target, stickerAction, stickerType, fileID, extractEmojis(ctx.EffectiveMessage.GetText(), ctx.EffectiveMessage.ReplyToMessage.Sticker)[0])
@@ -167,7 +168,7 @@ func kangPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		UserID:        from.Id,
 		UserFirstName: from.FirstName,
 		UserUsername:  from.Username,
-		ChatID:        chat.Id,
+		NoticeTarget:  telegram.EphemeralTarget{Chat: chat, RecipientUserID: from.Id},
 		MessageID:     msgID,
 		CallbackQuery: ctx.CallbackQuery,
 	}, *target, kd.StickerAction, kd.StickerType, kd.FileID, kd.Emoji)
@@ -179,23 +180,24 @@ type kangTarget struct {
 	UserID        int64
 	UserFirstName string
 	UserUsername  string
-	ChatID        int64
+	NoticeTarget  telegram.EphemeralTarget
 	MessageID     int64
 	CallbackQuery *gotgbot.CallbackQuery
 	KnownSets     map[string]stickerSetLookup
 }
 
 func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) string, target kangTarget, pack StickerPack, stickerAction, stickerType, fileID, emoji string) error {
+	chatID := target.NoticeTarget.Chat.Id
 	lookup := lookupStickerSet(b, pack.PackName, target.KnownSets)
 	if lookup.err != nil {
-		sendKangErrorMessage(b, target.ChatID, target.MessageID, target.UserID, i18n, "Couldn't get sticker set", lookup.err)
+		sendKangErrorMessage(b, chatID, target.MessageID, target.UserID, i18n, "Couldn't get sticker set", lookup.err)
 		return nil
 	}
 	set := lookup.set
 
 	var statusMsgID int64
 	if target.CallbackQuery == nil {
-		statusMsg, _ := b.SendMessage(target.ChatID, i18n("stealing-sticker"), &gotgbot.SendMessageOpts{
+		statusMsg, _ := b.SendMessage(chatID, i18n("stealing-sticker"), &gotgbot.SendMessageOpts{
 			ParseMode:       gotgbot.ParseModeHTML,
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: target.MessageID},
 		})
@@ -208,12 +210,12 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 	if err != nil {
 		if isPrivateStartRequiredError(err) {
 			if statusMsgID > 0 {
-				_, _ = b.DeleteMessage(target.ChatID, statusMsgID, nil)
+				_, _ = b.DeleteMessage(chatID, statusMsgID, nil)
 			}
-			sendPrivateStartRequiredMessage(b, target.ChatID, target.UserID, target.MessageID, i18n)
+			sendPrivateStartRequiredMessage(b, target.NoticeTarget, target.MessageID, i18n)
 			return nil
 		}
-		sendKangErrorMessage(b, target.ChatID, target.MessageID, target.UserID, i18n, "Couldn't upload sticker file", err)
+		sendKangErrorMessage(b, chatID, target.MessageID, target.UserID, i18n, "Couldn't upload sticker file", err)
 		return nil
 	}
 	if set == nil {
@@ -222,21 +224,21 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 		if err != nil {
 			if isPrivateStartRequiredError(err) {
 				if statusMsgID > 0 {
-					_, _ = b.DeleteMessage(target.ChatID, statusMsgID, nil)
+					_, _ = b.DeleteMessage(chatID, statusMsgID, nil)
 				}
-				sendPrivateStartRequiredMessage(b, target.ChatID, target.UserID, target.MessageID, i18n)
+				sendPrivateStartRequiredMessage(b, target.NoticeTarget, target.MessageID, i18n)
 				return nil
 			}
-			sendKangErrorMessage(b, target.ChatID, target.MessageID, target.UserID, i18n, "Couldn't create sticker set", err)
+			sendKangErrorMessage(b, chatID, target.MessageID, target.UserID, i18n, "Couldn't create sticker set", err)
 			return nil
 		}
 	} else {
 		if len(set.Stickers) >= 120 {
 			kd := KangData{StickerAction: stickerAction, StickerType: stickerType, FileID: uploadedFileID, Emoji: emoji}
 			if payload, err := json.Marshal(kd); err == nil {
-				_ = cache.SetCache(kangCacheKey("kangFull", target.ChatID, target.UserID, target.MessageID), string(payload), 5*time.Minute)
+				_ = cache.SetCache(kangCacheKey("kangFull", chatID, target.UserID, target.MessageID), string(payload), 5*time.Minute)
 			}
-			_, _ = b.SendMessage(target.ChatID, i18n("sticker-pack-full", map[string]any{"packName": utils.EscapeHTML(set.Title), "stickerCount": len(set.Stickers)}), &gotgbot.SendMessageOpts{
+			_, _ = b.SendMessage(chatID, i18n("sticker-pack-full", map[string]any{"packName": utils.EscapeHTML(set.Title), "stickerCount": len(set.Stickers)}), &gotgbot.SendMessageOpts{
 				ParseMode: gotgbot.ParseModeHTML,
 				ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{
 					Text: i18n("sticker-create-new-pack-button"), CallbackData: fmt.Sprintf("createNewPack %d", target.MessageID),
@@ -248,12 +250,12 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 		if err != nil {
 			if isPrivateStartRequiredError(err) {
 				if statusMsgID > 0 {
-					_, _ = b.DeleteMessage(target.ChatID, statusMsgID, nil)
+					_, _ = b.DeleteMessage(chatID, statusMsgID, nil)
 				}
-				sendPrivateStartRequiredMessage(b, target.ChatID, target.UserID, target.MessageID, i18n)
+				sendPrivateStartRequiredMessage(b, target.NoticeTarget, target.MessageID, i18n)
 				return nil
 			}
-			sendKangErrorMessage(b, target.ChatID, target.MessageID, target.UserID, i18n, "Couldn't add sticker to set", err)
+			sendKangErrorMessage(b, chatID, target.MessageID, target.UserID, i18n, "Couldn't add sticker to set", err)
 			return nil
 		}
 	}
@@ -283,7 +285,7 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 	if statusMsgID > 0 {
 		_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
 			Text:        text,
-			ChatId:      target.ChatID,
+			ChatId:      chatID,
 			MessageId:   statusMsgID,
 			ParseMode:   gotgbot.ParseModeHTML,
 			ReplyMarkup: markup,
@@ -291,7 +293,7 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 		return nil
 	}
 
-	_, _ = b.SendMessage(target.ChatID, text, &gotgbot.SendMessageOpts{
+	_, _ = b.SendMessage(chatID, text, &gotgbot.SendMessageOpts{
 		ParseMode:   gotgbot.ParseModeHTML,
 		ReplyMarkup: markup,
 	})
@@ -352,7 +354,8 @@ func createNewPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	_, err = createStickerSetWithFallback(b, userID, packName, packTitle, []gotgbot.InputSticker{{Sticker: gotgbot.InputFileByID(kd.FileID), Format: kd.StickerType, EmojiList: []string{emoji}}}, nil)
 	if err != nil {
 		if isPrivateStartRequiredError(err) {
-			sendPrivateStartRequiredMessage(b, ctx.CallbackQuery.Message.GetChat().Id, userID, ctx.CallbackQuery.Message.GetMessageId(), i18n)
+			target := telegram.EphemeralTarget{Chat: ctx.CallbackQuery.Message.GetChat(), RecipientUserID: userID}
+			sendPrivateStartRequiredMessage(b, target, ctx.CallbackQuery.Message.GetMessageId(), i18n)
 			_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, nil)
 			return nil
 		}

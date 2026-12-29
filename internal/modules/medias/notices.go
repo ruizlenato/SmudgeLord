@@ -3,7 +3,6 @@ package medias
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -39,31 +38,7 @@ func noMediaSupportKeyboard(i18n func(string, ...map[string]any) string) gotgbot
 	}}}}
 }
 
-func ephemeralParams(ctx *ext.Context) *gotgbot.EphemeralMessageParameters {
-	if !telegram.IsGroupLikeChat(ctx.EffectiveMessage.Chat.Type) || ctx.EffectiveMessage.From == nil {
-		return nil
-	}
-	return &gotgbot.EphemeralMessageParameters{ReceiverUserId: ctx.EffectiveMessage.From.Id}
-}
-
-func sendMessageWithEphemeralFallback(b *gotgbot.Bot, chatID int64, text string, opts *gotgbot.SendMessageOpts) {
-	if _, err := b.SendMessageWithContext(context.Background(), chatID, text, opts); err != nil && opts.EphemeralMessageParameters != nil {
-		slog.Warn("Couldn't send ephemeral message, falling back to a regular one", "ChatID", chatID, "Error", err.Error())
-		opts.EphemeralMessageParameters = nil
-		_, _ = b.SendMessageWithContext(context.Background(), chatID, text, opts)
-	}
-}
-
-func sendRichMessageWithEphemeralFallback(b *gotgbot.Bot, chatID int64, richMessage gotgbot.InputRichMessage, opts *gotgbot.SendRichMessageOpts) {
-	if _, err := b.SendRichMessageWithContext(context.Background(), chatID, richMessage, opts); err != nil && opts.EphemeralMessageParameters != nil {
-		slog.Warn("Couldn't send ephemeral message, falling back to a regular one", "ChatID", chatID, "Error", err.Error())
-		opts.EphemeralMessageParameters = nil
-		_, _ = b.SendRichMessageWithContext(context.Background(), chatID, richMessage, opts)
-	}
-}
-
 func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, i18n func(string, ...map[string]any) string, showErrors bool) {
-	chatID := ctx.EffectiveMessage.Chat.Id
 	chatType := ctx.EffectiveMessage.Chat.Type
 
 	if postInfo.NoMedia {
@@ -76,10 +51,8 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 			}
 			html := telegram.RichHTML(text)
 
-			var requestedUserID int64
-			if ctx.EffectiveMessage.From != nil {
-				requestedUserID = ctx.EffectiveMessage.From.Id
-			}
+			target := telegram.EphemeralTargetForMessage(ctx.EffectiveMessage)
+			requestedUserID := target.RecipientUserID
 			canOfferButtons := postInfo.ID != "" && requestedUserID != 0
 
 			bigSectionShown := false
@@ -127,9 +100,8 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 				html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("donation-button"), "success", "url", "url", fmt.Sprintf("https://t.me/%s?start=donate", b.User.Username)))
 			}
 
-			sendRichMessageWithEphemeralFallback(b, chatID, gotgbot.InputRichMessage{Html: html}, &gotgbot.SendRichMessageOpts{
-				ReplyParameters:            &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
-				EphemeralMessageParameters: ephemeralParams(ctx),
+			_ = telegram.SendEphemeralRich(context.Background(), b, target, telegram.EphemeralOnly, gotgbot.InputRichMessage{Html: html}, &gotgbot.SendRichMessageOpts{
+				ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 			})
 			return
 		}
@@ -150,14 +122,13 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 
 func sendNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, i18n func(string, ...map[string]any) string) {
 	opts := &gotgbot.SendMessageOpts{
-		ParseMode:                  gotgbot.ParseModeHTML,
-		ReplyParameters:            &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
-		EphemeralMessageParameters: ephemeralParams(ctx),
+		ParseMode:       gotgbot.ParseModeHTML,
+		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 	}
 	if !isAgeRestricted(postInfo) {
 		opts.ReplyMarkup = noMediaSupportKeyboard(i18n)
 	}
-	sendMessageWithEphemeralFallback(b, ctx.EffectiveMessage.Chat.Id, noMediaMessage(ctx, postInfo), opts)
+	_ = telegram.SendEphemeralText(context.Background(), b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), telegram.PublicFallbackForNonPersonalContent, noMediaMessage(ctx, postInfo), opts)
 }
 
 func isAgeRestricted(postInfo downloader.PostInfo) bool {
