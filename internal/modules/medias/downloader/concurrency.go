@@ -1,0 +1,77 @@
+package downloader
+
+import (
+	"context"
+	"sync"
+
+	"github.com/PaulSonOfLars/gotgbot/v2"
+)
+
+type MediaResult struct {
+	Index   int
+	Media   gotgbot.InputMedia
+	Cleanup func()
+	Err     error
+}
+
+const (
+	maxConcurrentMediaPerPost = 4
+	maxConcurrentMediaGlobal  = 12
+)
+
+var globalMediaDownloadSem = make(chan struct{}, maxConcurrentMediaGlobal)
+
+func DownloadAllMedia[T any](items []T, download func(index int, item T) (gotgbot.InputMedia, func(), error)) []MediaResult {
+	return DownloadAllMediaContext(ShutdownContext(), items, download)
+}
+
+func DownloadAllMediaContext[T any](ctx context.Context, items []T, download func(index int, item T) (gotgbot.InputMedia, func(), error)) []MediaResult {
+	return downloadAllMediaWithLimits(ctx, items, maxConcurrentMediaPerPost, globalMediaDownloadSem, download)
+}
+
+func downloadAllMediaWithLimits[T any](ctx context.Context, items []T, perPostLimit int, globalSem chan struct{}, download func(index int, item T) (gotgbot.InputMedia, func(), error)) []MediaResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(items) == 0 {
+		return make([]MediaResult, 0)
+	}
+	if perPostLimit <= 0 {
+		perPostLimit = 1
+	}
+
+	perPostSem := make(chan struct{}, min(perPostLimit, len(items)))
+	ordered := make([]MediaResult, len(items))
+	var wg sync.WaitGroup
+
+	for i, item := range items {
+		select {
+		case perPostSem <- struct{}{}:
+		case <-ctx.Done():
+			for j := i; j < len(items); j++ {
+				ordered[j] = MediaResult{Index: j, Err: ctx.Err()}
+			}
+			wg.Wait()
+			return ordered
+		}
+		wg.Add(1)
+		go func(index int, it T) {
+			defer wg.Done()
+			defer func() { <-perPostSem }()
+			if globalSem != nil {
+				select {
+				case globalSem <- struct{}{}:
+					defer func() { <-globalSem }()
+				case <-ctx.Done():
+					ordered[index] = MediaResult{Index: index, Err: ctx.Err()}
+					return
+				}
+			}
+			media, cleanup, err := download(index, it)
+			ordered[index] = MediaResult{Index: index, Media: media, Cleanup: cleanup, Err: err}
+		}(i, item)
+	}
+
+	wg.Wait()
+	return ordered
+}
