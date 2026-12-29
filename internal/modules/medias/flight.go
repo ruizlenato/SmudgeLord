@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
@@ -14,10 +15,12 @@ import (
 )
 
 type downloadFlight struct {
-	ready chan struct{}
-	users int
-	post  downloader.PostInfo
-	err   error
+	ready      chan struct{}
+	users      int
+	post       downloader.PostInfo
+	err        error
+	batchIDs   atomic.Pointer[[]string]
+	articleIDs atomic.Pointer[[]string]
 }
 
 var (
@@ -48,9 +51,9 @@ func (f *downloadFlight) release(key string) {
 	}
 }
 
-func acquireSharedPost(ctx context.Context, key string, load func() downloader.PostInfo) (downloader.PostInfo, func(), error) {
+func acquireSharedDelivery(ctx context.Context, key string, load func() downloader.PostInfo) (downloader.PostInfo, *downloadFlight, func(), error) {
 	if err := ctx.Err(); err != nil {
-		return downloader.PostInfo{}, nil, err
+		return downloader.PostInfo{}, nil, nil, err
 	}
 	inFlightMu.Lock()
 	f, exists := inFlightDownloads[key]
@@ -69,23 +72,147 @@ func acquireSharedPost(ctx context.Context, key string, load func() downloader.P
 		case <-f.ready:
 		case <-ctx.Done():
 			release()
-			return downloader.PostInfo{}, nil, ctx.Err()
+			return downloader.PostInfo{}, nil, nil, ctx.Err()
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		release()
-		return downloader.PostInfo{}, nil, err
+		return downloader.PostInfo{}, nil, nil, err
 	}
 	if f.err != nil {
 		release()
-		return downloader.PostInfo{}, nil, f.err
+		return downloader.PostInfo{}, nil, nil, f.err
 	}
 	post, err := deliveryPost(f.post)
 	if err != nil {
 		release()
-		return downloader.PostInfo{}, nil, err
+		return downloader.PostInfo{}, nil, nil, err
 	}
-	return post, release, nil
+	return post, f, release, nil
+}
+
+type deliveredMedia struct {
+	kind string
+	id   string
+}
+
+func bestPhotoID(photos []gotgbot.PhotoSize) string {
+	var best gotgbot.PhotoSize
+	for _, photo := range photos {
+		if photo.FileId != "" && (best.FileId == "" || photo.Width*photo.Height > best.Width*best.Height) {
+			best = photo
+		}
+	}
+	return best.FileId
+}
+
+func richDeliveredMedia(blocks gotgbot.RichBlockArray, media *[]deliveredMedia) {
+	for _, block := range blocks {
+		switch b := block.(type) {
+		case gotgbot.RichBlockPhoto:
+			*media = append(*media, deliveredMedia{gotgbot.InputMediaTypePhoto, bestPhotoID(b.Photo)})
+		case gotgbot.RichBlockVideo:
+			*media = append(*media, deliveredMedia{gotgbot.InputMediaTypeVideo, b.Video.FileId})
+		case gotgbot.RichBlockSlideshow:
+			richDeliveredMedia(b.Blocks, media)
+		case gotgbot.RichBlockCollage:
+			richDeliveredMedia(b.Blocks, media)
+		case gotgbot.RichBlockBlockQuotation:
+			richDeliveredMedia(b.Blocks, media)
+		case gotgbot.RichBlockDetails:
+			richDeliveredMedia(b.Blocks, media)
+		}
+	}
+}
+
+func (f *downloadFlight) publishDelivery(post downloader.PostInfo, sent []gotgbot.Message, article bool) bool {
+	var delivered []deliveredMedia
+	want := post.Medias
+	if article {
+		if sent[0].RichMessage == nil {
+			return false
+		}
+		richDeliveredMedia(sent[0].RichMessage.Blocks, &delivered)
+		want = make([]gotgbot.InputMedia, len(post.Article.Media))
+		for i, item := range post.Article.Media {
+			want[i] = item.Media
+		}
+	} else {
+		for _, msg := range sent {
+			switch {
+			case len(msg.Photo) > 0:
+				delivered = append(delivered, deliveredMedia{gotgbot.InputMediaTypePhoto, bestPhotoID(msg.Photo)})
+			case msg.Video != nil:
+				delivered = append(delivered, deliveredMedia{gotgbot.InputMediaTypeVideo, msg.Video.FileId})
+			default:
+				return false
+			}
+		}
+	}
+	if len(delivered) == 0 || len(delivered) != len(want) {
+		return false
+	}
+	ids := make([]string, len(want))
+	for i, item := range delivered {
+		if item.id == "" || want[i].GetType() != item.kind {
+			return false
+		}
+		ids[i] = item.id
+	}
+	if f != nil {
+		if article {
+			f.articleIDs.CompareAndSwap(nil, &ids)
+		} else {
+			f.batchIDs.CompareAndSwap(nil, &ids)
+		}
+	}
+	return true
+}
+
+func mediaWithFileID(media gotgbot.InputMedia, id string) gotgbot.InputMedia {
+	switch m := media.(type) {
+	case *gotgbot.InputMediaPhoto:
+		photo := *m
+		photo.Media = gotgbot.InputFileByID(id)
+		return &photo
+	case *gotgbot.InputMediaVideo:
+		video := *m
+		video.Media = gotgbot.InputFileByID(id)
+		video.Thumbnail = nil
+		return &video
+	default:
+		return media
+	}
+}
+
+func (f *downloadFlight) reuseBatch(medias []gotgbot.InputMedia, offset int) ([]gotgbot.InputMedia, bool) {
+	if f == nil || isCachedMediaBatch(medias) {
+		return nil, false
+	}
+	ids := f.batchIDs.Load()
+	if ids == nil {
+		return nil, false
+	}
+	reused := make([]gotgbot.InputMedia, len(medias))
+	for i, media := range medias {
+		reused[i] = mediaWithFileID(media, (*ids)[offset+i])
+	}
+	return reused, true
+}
+
+func (f *downloadFlight) reuseArticle(medias []gotgbot.InputRichMessageMedia) ([]gotgbot.InputRichMessageMedia, bool) {
+	if f == nil || isCachedRichMedia(medias) {
+		return nil, false
+	}
+	ids := f.articleIDs.Load()
+	if ids == nil {
+		return nil, false
+	}
+	reused := slices.Clone(medias)
+	for i, item := range reused {
+		reused[i].Media = mediaWithFileID(item.Media, (*ids)[i])
+	}
+	return reused, true
 }
 
 func deliveryPost(post downloader.PostInfo) (downloader.PostInfo, error) {
