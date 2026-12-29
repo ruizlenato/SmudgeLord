@@ -1,4 +1,4 @@
-package utils
+package ffmpeg
 
 import (
 	"bytes"
@@ -12,12 +12,12 @@ import (
 const (
 	maxConcurrentFFmpeg  = 2
 	maxFFmpegStderrBytes = 32 * 1024
-	DefaultFFmpegTimeout = 90 * time.Second
+	DefaultTimeout       = 90 * time.Second
 )
 
 var ffmpegSem = make(chan struct{}, maxConcurrentFFmpeg)
 
-type FFmpegResult struct {
+type Result struct {
 	Stdout []byte
 	Stderr string
 }
@@ -52,11 +52,11 @@ func (tail *ffmpegStderrTail) String() string {
 	return string(tail.data[tail.next:]) + string(tail.data[:tail.next])
 }
 
-func RunFFmpeg(ctx context.Context, timeout time.Duration, stdin io.Reader, args ...string) (FFmpegResult, error) {
+func Run(ctx context.Context, timeout time.Duration, stdin io.Reader, args ...string) (Result, error) {
 	return runFFmpegWithSem(ctx, timeout, ffmpegSem, stdin, args...)
 }
 
-func runFFmpegWithSem(ctx context.Context, timeout time.Duration, sem chan struct{}, stdin io.Reader, args ...string) (FFmpegResult, error) {
+func runFFmpegWithSem(ctx context.Context, timeout time.Duration, sem chan struct{}, stdin io.Reader, args ...string) (Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -71,11 +71,11 @@ func runFFmpegWithSem(ctx context.Context, timeout time.Duration, sem chan struc
 		case sem <- struct{}{}:
 			defer func() { <-sem }()
 		case <-ctx.Done():
-			return FFmpegResult{}, ctx.Err()
+			return Result{}, ctx.Err()
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return FFmpegResult{}, err
+		return Result{}, err
 	}
 
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
@@ -97,7 +97,7 @@ func runFFmpegWithSem(ctx context.Context, timeout time.Duration, sem chan struc
 	if interrupted != nil {
 		err = interrupted
 	}
-	return FFmpegResult{
+	return Result{
 		Stdout: stdout.Bytes(),
 		Stderr: strings.TrimSpace(stderr.String()),
 	}, err

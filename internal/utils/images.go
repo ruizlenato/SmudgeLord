@@ -19,6 +19,7 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
+	"github.com/ruizlenato/smudgelord/internal/ffmpeg"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 )
 
@@ -77,7 +78,7 @@ func encodeStickerWebP(ctx context.Context, pngBytes []byte) ([]byte, error) {
 	qualities := []int{90, 80, 70, 60, 50}
 	var lastSize int
 	for _, quality := range qualities {
-		res, err := RunFFmpeg(
+		res, err := ffmpeg.Run(
 			ctx,
 			30*time.Second,
 			bytes.NewReader(pngBytes),

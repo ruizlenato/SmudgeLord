@@ -15,9 +15,9 @@ import (
 
 	"github.com/grafov/m3u8"
 
+	"github.com/ruizlenato/smudgelord/internal/ffmpeg"
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 var extinfNoCommaRegex = regexp.MustCompile(`(?m)^(#EXTINF:-?[0-9.]+)[ \t]*$`)
@@ -278,7 +278,7 @@ func mergeSegments(segmentFiles []string) (*os.File, error) {
 		return nil, err
 	}
 
-	res, err := utils.RunFFmpeg(lifecycle.ShutdownContext(), utils.DefaultFFmpegTimeout, nil,
+	res, err := ffmpeg.Run(lifecycle.ShutdownContext(), ffmpeg.DefaultTimeout, nil,
 		"-y",
 		"-f", "concat",
 		"-safe", "0",

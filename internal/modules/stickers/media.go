@@ -15,6 +15,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 
+	"github.com/ruizlenato/smudgelord/internal/ffmpeg"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/utils"
@@ -224,7 +225,7 @@ func runVideoStickerFFmpeg(ctx context.Context, inputPath, outputPath, fps, bitr
 		"-y", "-an", "-f", "webm", outputPath,
 	)
 
-	res, err := utils.RunFFmpeg(ctx, 60*time.Second, nil, args...)
+	res, err := ffmpeg.Run(ctx, 60*time.Second, nil, args...)
 	return res.Stderr, err
 }
 
