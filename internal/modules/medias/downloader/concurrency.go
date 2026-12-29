@@ -5,6 +5,8 @@ import (
 	"sync"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
+
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 )
 
 type MediaResult struct {
@@ -22,7 +24,7 @@ const (
 var globalMediaDownloadSem = make(chan struct{}, maxConcurrentMediaGlobal)
 
 func DownloadAllMedia[T any](items []T, download func(index int, item T) (gotgbot.InputMedia, func(), error)) []MediaResult {
-	return DownloadAllMediaContext(ShutdownContext(), items, download)
+	return DownloadAllMediaContext(lifecycle.ShutdownContext(), items, download)
 }
 
 func DownloadAllMediaContext[T any](ctx context.Context, items []T, download func(index int, item T) (gotgbot.InputMedia, func(), error)) []MediaResult {

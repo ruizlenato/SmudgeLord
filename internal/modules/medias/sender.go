@@ -16,6 +16,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -412,7 +413,7 @@ func (f *downloadFlight) sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, post
 }
 
 func sleepRetryOrShutdown(d time.Duration) bool {
-	ctx := downloader.ShutdownContext()
+	ctx := lifecycle.ShutdownContext()
 	if ctx.Err() != nil {
 		return false
 	}

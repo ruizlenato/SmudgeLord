@@ -18,12 +18,14 @@ import (
 	"github.com/anthonynsimon/bild/transform"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
+
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 )
 
 const MaxStaticStickerBytes = 512 * 1024
 
 func ResizeSticker(input []byte) ([]byte, string, error) {
-	ctx := ShutdownContext()
+	ctx := lifecycle.ShutdownContext()
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}

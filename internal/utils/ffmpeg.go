@@ -6,7 +6,6 @@ import (
 	"io"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -16,26 +15,7 @@ const (
 	DefaultFFmpegTimeout = 90 * time.Second
 )
 
-var (
-	ffmpegSem   = make(chan struct{}, maxConcurrentFFmpeg)
-	shutdownCtx = context.Background()
-	shutdownMu  sync.RWMutex
-)
-
-func SetShutdownContext(ctx context.Context) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	shutdownMu.Lock()
-	shutdownCtx = ctx
-	shutdownMu.Unlock()
-}
-
-func ShutdownContext() context.Context {
-	shutdownMu.RLock()
-	defer shutdownMu.RUnlock()
-	return shutdownCtx
-}
+var ffmpegSem = make(chan struct{}, maxConcurrentFFmpeg)
 
 type FFmpegResult struct {
 	Stdout []byte

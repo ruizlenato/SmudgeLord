@@ -3,7 +3,6 @@ package downloader
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -15,16 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
-
-func SetShutdownContext(ctx context.Context) {
-	utils.SetShutdownContext(ctx)
-}
-
-func ShutdownContext() context.Context {
-	return utils.ShutdownContext()
-}
 
 func NewRetryCaller(maxAttempts int, startDelay, maxDelay time.Duration) *utils.RetryCaller {
 	return &utils.RetryCaller{
@@ -46,7 +38,7 @@ func LongRetryCaller() *utils.RetryCaller {
 
 func fetchURLResponse(media string) ([]byte, *http.Response, error) {
 	retryCaller := DefaultRetryCaller()
-	response, err := retryCaller.RequestContext(ShutdownContext(), media, utils.RequestParams{
+	response, err := retryCaller.RequestContext(lifecycle.ShutdownContext(), media, utils.RequestParams{
 		Method:  "GET",
 		Headers: GenericHeaders,
 		Cookies: map[string]string{
@@ -73,7 +65,7 @@ func fetchURLResponse(media string) ([]byte, *http.Response, error) {
 
 func FetchURLStreamResponse(media string) (io.ReadCloser, *http.Response, error) {
 	retryCaller := DefaultRetryCaller()
-	response, err := retryCaller.RequestContext(ShutdownContext(), media, utils.RequestParams{
+	response, err := retryCaller.RequestContext(lifecycle.ShutdownContext(), media, utils.RequestParams{
 		Method:  "GET",
 		Headers: GenericHeaders,
 		Cookies: map[string]string{
@@ -99,7 +91,7 @@ func FetchURLStreamResponse(media string) (io.ReadCloser, *http.Response, error)
 
 func FetchSizeFromURL(mediaURL string) (int64, error) {
 	retryCaller := NewRetryCaller(2, 500*time.Millisecond, 2*time.Second)
-	response, err := retryCaller.RequestContext(ShutdownContext(), mediaURL, utils.RequestParams{
+	response, err := retryCaller.RequestContext(lifecycle.ShutdownContext(), mediaURL, utils.RequestParams{
 		Method:  "HEAD",
 		Headers: GenericHeaders,
 	})
@@ -181,7 +173,7 @@ func FetchWithClientAndResponse(mediaURL string, client *http.Client, anubisSolv
 		client = utils.SegmentClient
 	}
 
-	req, err := http.NewRequestWithContext(ShutdownContext(), "GET", mediaURL, nil)
+	req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), "GET", mediaURL, nil)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/grafov/m3u8"
 
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -74,7 +75,7 @@ func DownloadM3U8(body *bytes.Reader, m3u8URL *url.URL, client *http.Client, anu
 	sem := make(chan struct{}, maxConcurrentSegments)
 	var wg sync.WaitGroup
 
-	ctx := ShutdownContext()
+	ctx := lifecycle.ShutdownContext()
 	for i, segmentURL := range segmentURLs {
 		wg.Add(1)
 		go func(index int, segmentURL string) {
@@ -276,7 +277,7 @@ func mergeSegments(segmentFiles []string) (*os.File, error) {
 		return nil, err
 	}
 
-	res, err := utils.RunFFmpeg(ShutdownContext(), utils.DefaultFFmpegTimeout, nil,
+	res, err := utils.RunFFmpeg(lifecycle.ShutdownContext(), utils.DefaultFFmpegTimeout, nil,
 		"-y",
 		"-f", "concat",
 		"-safe", "0",

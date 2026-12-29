@@ -11,6 +11,7 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/config"
 	"github.com/ruizlenato/smudgelord/internal/database"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -115,7 +116,7 @@ func announceBroadcast(b *gotgbot.Bot, chatID, messageID int64, content announce
 	}
 
 	var successCount, errorCount, unknownCount int
-	ctx := utils.ShutdownContext()
+	ctx := lifecycle.ShutdownContext()
 	var nextSend time.Time
 	failures := make([]announceFailure, 0, 32)
 	lastProgress := time.Now()

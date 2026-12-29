@@ -15,6 +15,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -228,7 +229,7 @@ func runVideoStickerFFmpeg(ctx context.Context, inputPath, outputPath, fps, bitr
 }
 
 func convertVideo(input []byte) ([]byte, error) {
-	ctx := utils.ShutdownContext()
+	ctx := lifecycle.ShutdownContext()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

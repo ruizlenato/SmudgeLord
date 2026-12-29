@@ -22,9 +22,8 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/config"
 	"github.com/ruizlenato/smudgelord/internal/database"
 	"github.com/ruizlenato/smudgelord/internal/database/cache"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules"
-	"github.com/ruizlenato/smudgelord/internal/utils"
-	"github.com/ruizlenato/smudgelord/internal/utils/conversation"
 )
 
 func main() {
@@ -49,8 +48,7 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	conversation.SetShutdownContext(ctx)
-	utils.SetShutdownContext(ctx)
+	lifecycle.SetShutdownContext(ctx)
 
 	logger := slog.New(NewColorHandler(os.Stdout, &slog.HandlerOptions{
 		AddSource: true,

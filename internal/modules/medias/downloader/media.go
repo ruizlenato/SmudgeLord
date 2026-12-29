@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -18,7 +19,7 @@ func MergeAudioVideoFiles(videoPath, audioPath string) (*os.File, func(), error)
 	tempOutputName := tempOutput.Name()
 	_ = tempOutput.Close()
 
-	res, err := utils.RunFFmpeg(ShutdownContext(), 2*time.Minute, nil,
+	res, err := utils.RunFFmpeg(lifecycle.ShutdownContext(), 2*time.Minute, nil,
 		"-i", videoPath,
 		"-i", audioPath,
 		"-c", "copy",

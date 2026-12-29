@@ -13,6 +13,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers"
 	callbackquery "github.com/PaulSonOfLars/gotgbot/v2/ext/handlers/filters/callbackquery"
 
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/bluesky"
@@ -114,7 +115,7 @@ func mediaDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(string, ...map[string]any) string) bool {
-	postInfo, flight, release, err := acquireSharedDelivery(downloader.ShutdownContext(), url, func() downloader.PostInfo {
+	postInfo, flight, release, err := acquireSharedDelivery(lifecycle.ShutdownContext(), url, func() downloader.PostInfo {
 		return processMedia(url, downloader.Options{BotPremium: b.User.IsPremium})
 	})
 	if err != nil {

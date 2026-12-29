@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -95,7 +96,7 @@ func fetchStreamToTempFile(mediaURL, pattern string, client *http.Client, anubis
 		client = utils.StreamClient
 	}
 
-	req, err := http.NewRequestWithContext(ShutdownContext(), "GET", mediaURL, nil)
+	req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), "GET", mediaURL, nil)
 	if err != nil {
 		return nil, nil, err
 	}
