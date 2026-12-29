@@ -39,7 +39,7 @@ func RetryWithBackoffContext[T any](
 			break
 		}
 
-		delay := min(time.Duration(math.Pow(base, float64(attempt)))*initialDelay, maxDelay)
+		delay := computeBackoffDelay(initialDelay, maxDelay, base, attempt)
 		delay = applyJitter(delay, maxDelay)
 		if delay <= 0 {
 			continue
@@ -57,6 +57,17 @@ func RetryWithBackoffContext[T any](
 	}
 
 	return result, err
+}
+
+func computeBackoffDelay(initialDelay, maxDelay time.Duration, base float64, attempt int) time.Duration {
+	if initialDelay <= 0 {
+		return 0
+	}
+	raw := float64(initialDelay) * math.Pow(base, float64(attempt))
+	if maxDelay > 0 && raw > float64(maxDelay) {
+		return maxDelay
+	}
+	return time.Duration(raw)
 }
 
 func applyJitter(delay, maxDelay time.Duration) time.Duration {

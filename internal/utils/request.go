@@ -161,6 +161,9 @@ func (r *RetryCaller) RequestContext(ctx context.Context, rawURL string, params 
 		r.ExponentBase,
 	)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil) {
+			return nil, err
+		}
 		return nil, errors.Join(err, ErrMaxRetryAttempts)
 	}
 	return resp, nil
