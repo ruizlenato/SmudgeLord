@@ -28,12 +28,21 @@ type ChatMediaConfig struct {
 	DeleteLink bool
 }
 
+const maxInMemoryCacheEntries = 50000
+
 var (
 	knownEntitiesMu  sync.RWMutex
 	knownChats       = make(map[int64]struct{})
 	knownUsers       = make(map[int64]string)
 	mediaConfigCache = make(map[int64]ChatMediaConfig)
 )
+
+func setBoundedCacheEntry[K comparable, V any](m map[K]V, key K, value V) {
+	if _, exists := m[key]; !exists && len(m) >= maxInMemoryCacheEntries {
+		clear(m)
+	}
+	m[key] = value
+}
 
 func resetKnownEntitiesCache() {
 	knownEntitiesMu.Lock()
@@ -58,14 +67,14 @@ func GetChatMediaConfig(chatID int64) (ChatMediaConfig, error) {
 	}
 
 	knownEntitiesMu.Lock()
-	mediaConfigCache[chatID] = cfg
+	setBoundedCacheEntry(mediaConfigCache, chatID, cfg)
 	knownEntitiesMu.Unlock()
 	return cfg, nil
 }
 
 func SetChatMediaConfig(chatID int64, cfg ChatMediaConfig) {
 	knownEntitiesMu.Lock()
-	mediaConfigCache[chatID] = cfg
+	setBoundedCacheEntry(mediaConfigCache, chatID, cfg)
 	knownEntitiesMu.Unlock()
 }
 
@@ -85,7 +94,7 @@ func Open(databaseFile string) error {
 
 	db.SetMaxOpenConns(1)
 
-	if _, err = db.Exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;"); err != nil {
+	if err = db.Ping(); err != nil {
 		db.Close()
 		return err
 	}
@@ -294,7 +303,7 @@ func ChatExists(chatID int64, chatType *string, senderUsername string) bool {
 		}
 		if savedUsername.String == currentUsername {
 			knownEntitiesMu.Lock()
-			knownUsers[chatID] = currentUsername
+			setBoundedCacheEntry(knownUsers, chatID, currentUsername)
 			knownEntitiesMu.Unlock()
 			return true
 		}
@@ -314,7 +323,7 @@ func ChatExists(chatID int64, chatType *string, senderUsername string) bool {
 			return false
 		}
 		knownEntitiesMu.Lock()
-		knownChats[chatID] = struct{}{}
+		setBoundedCacheEntry(knownChats, chatID, struct{}{})
 		knownEntitiesMu.Unlock()
 		return true
 	default:
@@ -344,7 +353,7 @@ func SaveChat(chatID int64, chatType *string, sender *gotgbot.User) error {
 		_, err := DB.Exec(query, chatID, language, username)
 		if err == nil {
 			knownEntitiesMu.Lock()
-			knownUsers[chatID] = username
+			setBoundedCacheEntry(knownUsers, chatID, username)
 			knownEntitiesMu.Unlock()
 		}
 		return err
@@ -353,7 +362,7 @@ func SaveChat(chatID int64, chatType *string, sender *gotgbot.User) error {
 		_, err := DB.Exec(query, chatID)
 		if err == nil {
 			knownEntitiesMu.Lock()
-			knownChats[chatID] = struct{}{}
+			setBoundedCacheEntry(knownChats, chatID, struct{}{})
 			knownEntitiesMu.Unlock()
 		}
 		return err
