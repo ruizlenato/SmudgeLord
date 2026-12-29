@@ -27,37 +27,18 @@ func FetchThumbnail(ctx context.Context, mediaURL string, opts ThumbnailOptions)
 	if strings.TrimSpace(mediaURL) == "" {
 		return nil, fmt.Errorf("missing thumbnail URL")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
-	if err != nil {
-		return nil, err
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	headers := opts.Headers
 	if headers == nil {
 		headers = GenericHeaders
-		if opts.Fetch == nil {
-			req.AddCookie(&http.Cookie{Name: "use_hls", Value: "on"})
-			req.AddCookie(&http.Cookie{Name: "hide_hls_notification", Value: "on"})
-		}
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
 	}
 	client := opts.Client
 	if client == nil {
 		client = httpclient.ThumbnailClient
 	}
-	var resp *http.Response
-	if opts.Fetch == nil {
-		resp, err = client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		resp, err = opts.Fetch(req, client)
-	}
+	resp, err := fetchThumbnailResponse(ctx, mediaURL, opts, headers, client)
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
@@ -99,6 +80,27 @@ func FetchThumbnail(ctx context.Context, mediaURL string, opts ThumbnailOptions)
 	return InputFileFromBytes(filename, jpeg), nil
 }
 
+func fetchThumbnailResponse(ctx context.Context, mediaURL string, opts ThumbnailOptions, headers map[string]string, client *http.Client) (*http.Response, error) {
+	if opts.Fetch != nil {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		for key, value := range headers {
+			req.Header.Set(key, value)
+		}
+		return opts.Fetch(req, client)
+	}
+
+	params := httpclient.RequestParams{Method: http.MethodGet, Headers: headers}
+	if opts.Headers == nil {
+		params.Cookies = map[string]string{"use_hls": "on", "hide_hls_notification": "on"}
+	}
+	retry := DefaultRetryCaller()
+	retry.Caller = &httpclient.HTTPCaller{Client: client}
+	return retry.RequestContext(ctx, mediaURL, params)
+}
+
 func ReadThumbnailBody(r io.Reader) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(r, MaxThumbnailBytes+1))
 	if err != nil {
@@ -125,12 +127,14 @@ func checkThumbnailContentType(body []byte, header string) error {
 		return fmt.Errorf("invalid thumbnail content type: %w", err)
 	}
 	switch declared {
+	case "application/octet-stream", "binary/octet-stream":
+		return nil
 	case "image/jpg", "image/pjpeg":
 		declared = "image/jpeg"
 	case "image/x-png":
 		declared = "image/png"
 	}
-	if declared != detected && declared != "application/octet-stream" {
+	if declared != detected {
 		return fmt.Errorf("thumbnail content type %s does not match %s", declared, detected)
 	}
 	return nil

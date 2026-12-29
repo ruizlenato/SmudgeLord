@@ -205,10 +205,12 @@ func solveAnubisCore(targetURL string, client *http.Client) (body []byte, status
 		return body, response.StatusCode, response.Header.Get("Content-Type"), reqURL, nil
 	}
 
-	return completeAnubisChallenge(req, client, body, io.ReadAll)
+	return completeAnubisChallenge(req, client, body, io.ReadAll, func(body []byte) bool {
+		return looksLikeBlockPage(string(body))
+	})
 }
 
-func completeAnubisChallenge(req *http.Request, client *http.Client, body []byte, readBody func(io.Reader) ([]byte, error)) ([]byte, int, string, *url.URL, error) {
+func completeAnubisChallenge(req *http.Request, client *http.Client, body []byte, readBody func(io.Reader) ([]byte, error), isBlockPage func([]byte) bool) ([]byte, int, string, *url.URL, error) {
 	targetURL := req.URL.String()
 	info := extractAnubisChallengeInfo(string(body), targetURL)
 	if info == nil {
@@ -252,7 +254,7 @@ func completeAnubisChallenge(req *http.Request, client *http.Client, body []byte
 		return nil, 0, "", nil, fmt.Errorf("failed to read pass response: %w", err)
 	}
 
-	if passResp.StatusCode == http.StatusOK && len(passBody) > 0 && !looksLikeBlockPage(string(passBody)) {
+	if passResp.StatusCode == http.StatusOK && len(passBody) > 0 && !isBlockPage(passBody) {
 		reqURL := req.URL
 		if passResp.Request != nil && passResp.Request.URL != nil {
 			reqURL = passResp.Request.URL
@@ -281,6 +283,16 @@ type bufferedAnubisBody struct {
 	io.Closer
 }
 
+func looksLikeThumbnailBlockPage(body []byte) bool {
+	body = bytes.TrimSpace(bytes.TrimPrefix(body, []byte("\xef\xbb\xbf")))
+	if http.DetectContentType(body) != "text/html; charset=utf-8" {
+		return false
+	}
+	page := string(body)
+	lower := strings.ToLower(page)
+	return looksLikeBlockPage(page) || strings.Contains(lower, "anubis") || strings.Contains(lower, "block_page")
+}
+
 func fetchAnubisThumbnail(req *http.Request, client *http.Client) (*http.Response, error) {
 	response, err := client.Do(req)
 	if err != nil {
@@ -289,16 +301,14 @@ func fetchAnubisThumbnail(req *http.Request, client *http.Client) (*http.Respons
 	if response.ContentLength > downloader.MaxThumbnailBytes {
 		return response, nil
 	}
-	const prefixSize = 500
+	const prefixSize = 512
 	reader := bufio.NewReaderSize(io.LimitReader(response.Body, downloader.MaxThumbnailBytes+1), prefixSize)
 	prefix, err := reader.Peek(prefixSize)
 	if err != nil && !errors.Is(err, io.EOF) {
 		response.Body.Close()
 		return nil, err
 	}
-	page := string(prefix)
-	lower := strings.ToLower(page)
-	if !looksLikeBlockPage(page) && !strings.Contains(lower, "anubis") && !strings.Contains(lower, "block_page") {
+	if !looksLikeThumbnailBlockPage(prefix) {
 		response.Body = bufferedAnubisBody{Reader: reader, Closer: response.Body}
 		return response, nil
 	}
@@ -307,7 +317,7 @@ func fetchAnubisThumbnail(req *http.Request, client *http.Client) (*http.Respons
 	if err != nil {
 		return nil, err
 	}
-	body, status, contentType, _, err := completeAnubisChallenge(req, client, body, downloader.ReadThumbnailBody)
+	body, status, contentType, _, err := completeAnubisChallenge(req, client, body, downloader.ReadThumbnailBody, looksLikeThumbnailBlockPage)
 	if err != nil {
 		return nil, err
 	}
