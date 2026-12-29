@@ -1,31 +1,69 @@
 package utils
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"net"
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/ruizlenato/smudgelord/internal/config"
 )
 
 type HTTPCaller struct {
 	Client *http.Client
 }
 
-var DefaultHTTPCaller = &HTTPCaller{
-	Client: &http.Client{
-		Transport: &http.Transport{
-			MaxConnsPerHost: 1024,
-		},
-	},
+var (
+	defaultTransport  = NewTransport()
+	DefaultHTTPCaller = &HTTPCaller{Client: NewHTTPClient(0)}
+	APIHTTPCaller     = &HTTPCaller{Client: NewHTTPClient(30 * time.Second)}
+)
+
+func NewTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	transport.ForceAttemptHTTP2 = true
+	transport.TLSHandshakeTimeout = 10 * time.Second
+	transport.ResponseHeaderTimeout = 20 * time.Second
+	transport.IdleConnTimeout = 90 * time.Second
+	transport.ExpectContinueTimeout = time.Second
+	transport.MaxIdleConns = 128
+	transport.MaxIdleConnsPerHost = 32
+	transport.MaxConnsPerHost = 64
+	return transport
 }
 
-func (a HTTPCaller) Call(url string, params RequestParams) (*http.Response, error) {
-	req, err := http.NewRequest(params.Method, url, nil)
+func NewHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: defaultTransport,
+		Timeout:   timeout,
+	}
+}
+
+func (a HTTPCaller) Call(rawURL string, params RequestParams) (*http.Response, error) {
+	return a.CallContext(context.Background(), rawURL, params)
+}
+
+func (a HTTPCaller) CallContext(ctx context.Context, rawURL string, params RequestParams) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var body io.Reader
+	switch params.Method {
+	case http.MethodGet, http.MethodOptions, http.MethodHead:
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+		body = strings.NewReader(strings.Join(params.BodyString, "&"))
+	default:
+		return nil, fmt.Errorf("unsupported method: %s", params.Method)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, params.Method, rawURL, body)
 	if err != nil {
 		return nil, err
 	}
@@ -40,37 +78,32 @@ func (a HTTPCaller) Call(url string, params RequestParams) (*http.Response, erro
 
 	switch params.Method {
 	case http.MethodGet, http.MethodOptions, http.MethodHead:
-		q := req.URL.Query()
-		for key, value := range params.Query {
-			q.Add(key, value)
-		}
-		if req.URL.RawQuery == "" {
+		if len(params.Query) > 0 {
+			q := req.URL.Query()
+			for key, value := range params.Query {
+				q.Add(key, value)
+			}
 			req.URL.RawQuery = q.Encode()
 		}
-	case http.MethodPost, http.MethodPut, http.MethodPatch:
-		body := strings.Join(params.BodyString, "&")
-		req.Body = io.NopCloser(strings.NewReader(body))
-	default:
-		return nil, fmt.Errorf("unsupported method: %s", params.Method)
 	}
 
-	if params.Proxy {
-		req.URL.Scheme = "http"
-		req.URL.Host = config.Socks5Proxy
+	client := a.Client
+	if client == nil {
+		client = DefaultHTTPCaller.Client
 	}
 
 	var resp *http.Response
 	if params.Redirects > 0 {
-		client := *a.Client
-		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		cloned := *client
+		cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			if len(via) >= params.Redirects {
 				return http.ErrUseLastResponse
 			}
 			return nil
 		}
-		resp, err = client.Do(req)
+		resp, err = cloned.Do(req)
 	} else {
-		resp, err = a.Client.Do(req)
+		resp, err = client.Do(req)
 	}
 
 	if err != nil {
@@ -86,19 +119,18 @@ func (a HTTPCaller) Call(url string, params RequestParams) (*http.Response, erro
 type RequestParams struct {
 	Method     string
 	Redirects  int
-	Proxy      bool
 	Headers    map[string]string
 	Query      map[string]string
 	BodyString []string
 	Cookies    map[string]string
 }
 
-func Request(url string, params RequestParams) (*http.Response, error) {
-	resp, err := DefaultHTTPCaller.Call(url, params)
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
+func Request(rawURL string, params RequestParams) (*http.Response, error) {
+	return DefaultHTTPCaller.Call(rawURL, params)
+}
+
+func RequestContext(ctx context.Context, rawURL string, params RequestParams) (*http.Response, error) {
+	return DefaultHTTPCaller.CallContext(ctx, rawURL, params)
 }
 
 type RetryCaller struct {
@@ -111,23 +143,28 @@ type RetryCaller struct {
 
 var ErrMaxRetryAttempts = errors.New("max retry attempts reached")
 
-func (r *RetryCaller) Request(url string, params RequestParams) (*http.Response, error) {
-	var resp *http.Response
-	var err error
+func (r *RetryCaller) Request(rawURL string, params RequestParams) (*http.Response, error) {
+	return r.RequestContext(context.Background(), rawURL, params)
+}
 
-	for i := 0; i < r.MaxAttempts; i++ {
-		resp, err = r.Caller.Call(url, params)
-		if err == nil {
-			return resp, nil
-		}
-
-		if i == r.MaxAttempts-1 {
-			break
-		}
-
-		delay := min(time.Duration(math.Pow(r.ExponentBase, float64(i)))*r.StartDelay, r.MaxDelay)
-		time.Sleep(delay)
+func (r *RetryCaller) RequestContext(ctx context.Context, rawURL string, params RequestParams) (*http.Response, error) {
+	caller := r.Caller
+	if caller == nil {
+		caller = DefaultHTTPCaller
 	}
 
-	return nil, errors.Join(err, ErrMaxRetryAttempts)
+	resp, err := RetryWithBackoffContext(
+		ctx,
+		func(callCtx context.Context) (*http.Response, error) {
+			return caller.CallContext(callCtx, rawURL, params)
+		},
+		r.MaxAttempts,
+		r.StartDelay,
+		r.MaxDelay,
+		r.ExponentBase,
+	)
+	if err != nil {
+		return nil, errors.Join(err, ErrMaxRetryAttempts)
+	}
+	return resp, nil
 }
