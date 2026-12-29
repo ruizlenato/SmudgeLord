@@ -24,7 +24,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
-	"github.com/ruizlenato/smudgelord/internal/images"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -898,30 +898,23 @@ func (h *Handler) handleVideo(tikTokData TikTokData) ([]gotgbot.InputMedia, func
 		return nil, nil
 	}
 
-	var thumbnail []byte
-	if len(video.Cover.URLList) > 0 {
-		thumbnail, err = h.fetchWithReferer(video.Cover.URLList[0], referer)
-		if err != nil {
-			if fileCleanup != nil {
-				fileCleanup()
-			}
-			slog.Error("TikTok: Failed to fetch thumbnail", "Post", h.postID)
-			return nil, nil
-		}
-		if len(thumbnail) > 0 {
-			thumbnail, _ = images.ResizeThumbnail(thumbnail)
+	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-TikTok_%s_%s", h.username, h.postID))
+	var thumbnail gotgbot.InputFile
+	if len(video.Cover.URLList) > 0 && video.Cover.URLList[0] != "" {
+		var thumbErr error
+		thumbnail, thumbErr = h.downloadThumbnail(video.Cover.URLList[0], referer, filename)
+		if thumbErr != nil {
+			slog.Info("TikTok: Failed to prepare thumbnail", "Post", h.postID, "Error", thumbErr.Error())
 		}
 	}
 
 	media := &gotgbot.InputMediaVideo{
-		Media:             downloader.InputFileFromReader(utils.SanitizeString(fmt.Sprintf("SmudgeLord-TikTok_%s_%s", h.username, h.postID)), file),
+		Media:             downloader.InputFileFromReader(filename, file),
+		Thumbnail:         thumbnail,
 		Width:             int64(video.PlayAddr.Width),
 		Height:            int64(video.PlayAddr.Height),
 		Duration:          int64(video.Duration),
 		SupportsStreaming: true,
-	}
-	if len(thumbnail) > 0 {
-		media.Thumbnail = downloader.InputFileFromBytes(utils.SanitizeString(fmt.Sprintf("SmudgeLord-TikTok_%s_%s", h.username, h.postID)), thumbnail)
 	}
 
 	return []gotgbot.InputMedia{media}, downloader.CombineCleanups(fileCleanup)
@@ -943,19 +936,15 @@ func pickImageURL(media Image) string {
 	return ""
 }
 
-func (h *Handler) fetchWithReferer(url, referer string) ([]byte, error) {
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return nil, err
+func (h *Handler) downloadThumbnail(thumbnailURL, referer, filename string) (gotgbot.InputFile, error) {
+	headers := map[string]string{
+		"User-Agent": WebUserAgent,
+		"Accept":     "video/webm,video/*;q=0.9,*/*;q=0.5",
+		"Referer":    referer,
+		"Origin":     "https://www.tiktok.com",
 	}
-
-	req.Header.Set("User-Agent", WebUserAgent)
-	req.Header.Set("Accept", "video/webm,video/*;q=0.9,*/*;q=0.5")
-	req.Header.Set("Referer", referer)
-	req.Header.Set("Origin", "https://www.tiktok.com")
-
 	if h.cookies != "" {
-		req.Header.Set("Cookie", h.cookies)
+		headers["Cookie"] = h.cookies
 	}
 
 	client := &http.Client{
@@ -972,17 +961,11 @@ func (h *Handler) fetchWithReferer(url, referer string) ([]byte, error) {
 		},
 	}
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	return io.ReadAll(resp.Body)
+	return downloader.FetchThumbnail(lifecycle.ShutdownContext(), thumbnailURL, downloader.ThumbnailOptions{
+		Filename: filename,
+		Headers:  headers,
+		Client:   client,
+	})
 }
 
 func (h *Handler) fetchStreamWithReferer(url, referer string) (io.ReadCloser, func(), error) {

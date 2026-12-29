@@ -15,7 +15,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
-	"github.com/ruizlenato/smudgelord/internal/images"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/instagram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
@@ -352,29 +352,19 @@ func (h *Handler) downloadVideo(filename, videoURL string, width, height int, ca
 }
 
 func (h *Handler) downloadVideoThumbnail(filename string, candidates []ImageCandidate) gotgbot.InputFile {
-	if len(candidates) == 0 {
+	if len(candidates) == 0 || candidates[0].URL == "" {
 		return nil
 	}
 
-	thumbnail, err := downloader.FetchBytesFromURL(candidates[0].URL)
+	thumbnail, err := downloader.FetchThumbnail(lifecycle.ShutdownContext(), candidates[0].URL, downloader.ThumbnailOptions{Filename: filename})
 	if err != nil {
-		slog.Info("Failed to download thumbnail",
+		slog.Info("Failed to prepare thumbnail",
 			"Post Info", []string{h.username, h.postID},
 			"Error", err.Error())
 		return nil
 	}
 
-	resized, err := images.ResizeThumbnail(thumbnail)
-	if err != nil {
-		slog.Info("Failed to resize thumbnail",
-			"Post Info", []string{h.username, h.postID},
-			"Error", err.Error())
-		return nil
-	}
-	if len(resized) == 0 {
-		return nil
-	}
-	return downloader.InputFileFromBytes(filename, resized)
+	return thumbnail
 }
 
 func (h *Handler) handleImage(post Post) ([]gotgbot.InputMedia, func()) {

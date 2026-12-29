@@ -2,7 +2,6 @@
 package twitter
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,7 +19,7 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/database/cache"
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
-	"github.com/ruizlenato/smudgelord/internal/images"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -367,20 +366,7 @@ func (h *Handler) downloadMedia(twitterMedia Media, showCaptionAbove bool) (gotg
 			SupportsStreaming:     true,
 		}
 
-		if twitterMedia.MediaURLHTTPS != "" {
-			thumbnail, thumbErr := downloader.FetchBytesFromURL(twitterMedia.MediaURLHTTPS)
-			if thumbErr != nil {
-				cleanup()
-				return nil, nil, thumbErr
-			}
-			if resized, err := images.ResizeThumbnail(thumbnail); err == nil {
-				videoMedia.Thumbnail = downloader.InputFileFromReader(filename, bytes.NewReader(resized))
-			} else {
-				slog.Error("Failed to resize thumbnail",
-					"Post Info", []string{h.username, h.postID},
-					"Error", err.Error())
-			}
-		}
+		videoMedia.Thumbnail = h.downloadThumbnail(twitterMedia.MediaURLHTTPS, filename)
 
 		return videoMedia, cleanup, nil
 	}
@@ -693,20 +679,7 @@ func (h *Handler) downloadFxMedia(twitterMedia FxTwitterMedia, index int) (gotgb
 			SupportsStreaming:     true,
 		}
 
-		if twitterMedia.ThumbnailURL != "" {
-			thumbnail, thumbErr := downloader.FetchBytesFromURL(twitterMedia.ThumbnailURL)
-			if thumbErr != nil {
-				cleanup()
-				return nil, nil, thumbErr
-			}
-			if resized, err := images.ResizeThumbnail(thumbnail); err == nil {
-				videoMedia.Thumbnail = downloader.InputFileFromReader(filename, bytes.NewReader(resized))
-			} else {
-				slog.Error("Failed to resize thumbnail",
-					"Post Info", []string{h.username, h.postID},
-					"Error", err.Error())
-			}
-		}
+		videoMedia.Thumbnail = h.downloadThumbnail(twitterMedia.ThumbnailURL, filename)
 
 		return videoMedia, cleanup, nil
 	}
@@ -717,6 +690,19 @@ func (h *Handler) downloadFxMedia(twitterMedia FxTwitterMedia, index int) (gotgb
 	}
 
 	return &gotgbot.InputMediaPhoto{Media: downloader.InputFileFromReader(filename, stream), ShowCaptionAboveMedia: true}, cleanup, nil
+}
+
+func (h *Handler) downloadThumbnail(thumbnailURL, filename string) gotgbot.InputFile {
+	if thumbnailURL == "" {
+		return nil
+	}
+	thumbnail, err := downloader.FetchThumbnail(lifecycle.ShutdownContext(), thumbnailURL, downloader.ThumbnailOptions{Filename: filename})
+	if err != nil {
+		slog.Info("Failed to prepare thumbnail",
+			"Post Info", []string{h.username, h.postID},
+			"Error", err.Error())
+	}
+	return thumbnail
 }
 
 func buildFxReplyArticle(tweet FxTwitterTweet, mainMedias []gotgbot.InputMedia, quote *FxTwitterTweet, quoteMedias []gotgbot.InputMedia) *downloader.ArticleContent {

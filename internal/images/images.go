@@ -100,6 +100,13 @@ func encodeStickerWebP(ctx context.Context, pngBytes []byte) ([]byte, error) {
 	return nil, fmt.Errorf("static sticker too big after webp compression: %d bytes (limit: %d)", lastSize, MaxStaticStickerBytes)
 }
 
+const (
+	thumbnailMaxInputPixels = 32_000_000
+	thumbnailMaxInputSide   = 16_384
+	thumbnailMaxDimension   = 320
+	thumbnailMaxBytes       = 200 * 1024
+)
+
 func processThumbnailImage(img image.Image) ([]byte, error) {
 	var buf bytes.Buffer
 
@@ -108,14 +115,14 @@ func processThumbnailImage(img image.Image) ([]byte, error) {
 	if originalWidth <= 0 || originalHeight <= 0 {
 		return nil, fmt.Errorf("invalid image dimensions: %dx%d", originalWidth, originalHeight)
 	}
-	if originalWidth > 320 || originalHeight > 320 {
+	if originalWidth > thumbnailMaxDimension || originalHeight > thumbnailMaxDimension {
 		aspectRatio := float64(originalWidth) / float64(originalHeight)
 		var newWidth, newHeight int
 		if originalWidth > originalHeight {
-			newWidth = 320
+			newWidth = thumbnailMaxDimension
 			newHeight = max(1, int(float64(newWidth)/aspectRatio))
 		} else {
-			newHeight = 320
+			newHeight = thumbnailMaxDimension
 			newWidth = max(1, int(float64(newHeight)*aspectRatio))
 		}
 		img = transform.Resize(img, newWidth, newHeight, transform.Linear)
@@ -127,18 +134,28 @@ func processThumbnailImage(img image.Image) ([]byte, error) {
 		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 			return nil, err
 		}
-		if int64(buf.Len()) <= 200*1024 {
-			break
+		if buf.Len() <= thumbnailMaxBytes {
+			return buf.Bytes(), nil
 		}
 	}
 
-	return buf.Bytes(), nil
+	return nil, fmt.Errorf("JPEG thumbnail exceeds %d bytes", thumbnailMaxBytes)
 }
 
 func ResizeThumbnail(input []byte) ([]byte, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(input))
+	if err != nil {
+		return nil, fmt.Errorf("read thumbnail dimensions: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || max(cfg.Width, cfg.Height) > thumbnailMaxInputSide || cfg.Width > thumbnailMaxInputPixels/cfg.Height {
+		return nil, fmt.Errorf("unsupported thumbnail dimensions: %dx%d", cfg.Width, cfg.Height)
+	}
 	img, _, err := image.Decode(bytes.NewReader(input))
 	if err != nil {
 		return nil, err
+	}
+	if !img.Bounds().In(image.Rect(0, 0, cfg.Width, cfg.Height)) {
+		return nil, fmt.Errorf("unexpected decoded thumbnail bounds: %v", img.Bounds())
 	}
 	return processThumbnailImage(img)
 }

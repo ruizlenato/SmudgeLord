@@ -1,7 +1,6 @@
 package medias
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -12,6 +11,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 
 	"github.com/ruizlenato/smudgelord/internal/config"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/youtube"
@@ -150,9 +150,9 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		action = chatActionUploadVideo
 	}
 	_, _ = b.SendChatActionWithContext(context.Background(), chat.Id, action, nil)
-	thumbnailBytes, _ := downloader.FetchBytesFromURL(youtube.ThumbnailURL(video))
 	caption := fmt.Sprintf("<b>%s:</b> %s", video.Author, video.Title)
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-%s_%s", video.Author, video.Title))
+	thumbnail, _ := downloader.FetchThumbnail(lifecycle.ShutdownContext(), youtube.ThumbnailURL(video), downloader.ThumbnailOptions{Filename: filename})
 	var sent *gotgbot.Message
 	switch data[0] {
 	case "_aud":
@@ -163,7 +163,7 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 			ParseMode:       gotgbot.ParseModeHTML,
 			Performer:       video.Author,
 			Title:           video.Title,
-			Thumbnail:       gotgbot.InputFileByReader(filename, bytes.NewReader(thumbnailBytes)),
+			Thumbnail:       thumbnail,
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: replyToMessageID},
 		})
 	case "_vid":
@@ -175,7 +175,7 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 			SupportsStreaming: true,
 			Width:             int64(video.Formats.Itag(itag)[0].Width),
 			Height:            int64(video.Formats.Itag(itag)[0].Height),
-			Thumbnail:         gotgbot.InputFileByReader(filename, bytes.NewReader(thumbnailBytes)),
+			Thumbnail:         thumbnail,
 			ReplyParameters:   &gotgbot.ReplyParameters{MessageId: replyToMessageID},
 		})
 	}

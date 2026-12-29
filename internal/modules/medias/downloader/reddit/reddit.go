@@ -24,7 +24,7 @@ import (
 	"github.com/grafov/m3u8"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
-	"github.com/ruizlenato/smudgelord/internal/images"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -453,16 +453,13 @@ func (h *Handler) processRedlibVideo(content []byte, response *http.Response) ([
 				}
 			}
 
-			thumbnail := h.downloadThumbnail(content, response)
 			filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Reddit_%s_%s", h.subreddit, h.postID))
 			videoMedia := &gotgbot.InputMediaVideo{
 				Media:             downloader.InputFileFromReader(filename, videoStream),
+				Thumbnail:         h.downloadThumbnail(content, response, filename),
 				SupportsStreaming: true,
 				Width:             width,
 				Height:            height,
-			}
-			if thumbnail != nil {
-				videoMedia.Thumbnail = downloader.InputFileFromBytes(filename, thumbnail)
 			}
 			return []gotgbot.InputMedia{videoMedia}, downloader.CombineCleanups(cleanups...)
 		}
@@ -502,19 +499,15 @@ func (h *Handler) processRedlibVideo(content []byte, response *http.Response) ([
 		}
 	}
 
-	thumbnail := h.downloadThumbnail(content, response)
-
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Reddit_%s_%s", h.subreddit, h.postID))
 	videoMedia := &gotgbot.InputMediaVideo{
 		Media:             downloader.InputFileFromReader(filename, finalFile),
+		Thumbnail:         h.downloadThumbnail(content, response, filename),
 		SupportsStreaming: true,
 		Width:             width,
 		Height:            height,
 	}
 
-	if thumbnail != nil {
-		videoMedia.Thumbnail = downloader.InputFileFromBytes(filename, thumbnail)
-	}
 	return []gotgbot.InputMedia{videoMedia}, downloader.CombineCleanups(cleanups...)
 }
 
@@ -591,34 +584,19 @@ func getFirstAudioAlternative(playlist *m3u8.MasterPlaylist) *m3u8.Alternative {
 
 func thumbnailHTTPClient(client *http.Client) *http.Client {
 	if client == nil {
-		jar, _ := cookiejar.New(nil)
-		return &http.Client{
-			Jar:     jar,
-			Timeout: redlibThumbnailTimeout,
-		}
+		client = httpclient.ThumbnailClient
 	}
 	thumbClient := *client
-	if thumbClient.Timeout == 0 || thumbClient.Timeout > redlibThumbnailTimeout {
+	if thumbClient.Jar == nil {
+		thumbClient.Jar, _ = cookiejar.New(nil)
+	}
+	if thumbClient.Timeout <= 0 || thumbClient.Timeout > redlibThumbnailTimeout {
 		thumbClient.Timeout = redlibThumbnailTimeout
 	}
 	return &thumbClient
 }
 
-func isNonImageContentType(contentType string) bool {
-	ct := strings.ToLower(strings.TrimSpace(contentType))
-	if idx := strings.IndexByte(ct, ';'); idx >= 0 {
-		ct = strings.TrimSpace(ct[:idx])
-	}
-	if ct == "" {
-		return false
-	}
-	return strings.HasPrefix(ct, "text/") ||
-		ct == "application/json" ||
-		ct == "application/xml" ||
-		ct == "application/xhtml+xml"
-}
-
-func (h *Handler) downloadThumbnail(content []byte, response *http.Response) []byte {
+func (h *Handler) downloadThumbnail(content []byte, response *http.Response, filename string) gotgbot.InputFile {
 	thumbMatch := thumbRegex.FindSubmatch(content)
 	if len(thumbMatch) <= 1 {
 		return nil
@@ -628,53 +606,18 @@ func (h *Handler) downloadThumbnail(content []byte, response *http.Response) []b
 	thumbnailURL := buildMediaURL(response, string(thumbMatch[1]))
 	client := thumbnailHTTPClient(h.client)
 
-	thumbnail, resp, err := downloader.FetchWithClientAndResponse(thumbnailURL, client, h.anubisSolver())
+	thumbnail, err := downloader.FetchThumbnail(lifecycle.ShutdownContext(), thumbnailURL, downloader.ThumbnailOptions{
+		Filename: filename,
+		Client:   client,
+		Fetch:    fetchAnubisThumbnail,
+	})
 	if err != nil {
-		slog.Info("Failed to download Reddit thumbnail",
+		slog.Info("Failed to prepare Reddit thumbnail",
 			"post", postRef,
 			"url", thumbnailURL,
 			"error", err.Error())
-		return nil
 	}
-
-	if resp != nil && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
-		slog.Info("Unexpected status downloading Reddit thumbnail",
-			"post", postRef,
-			"url", thumbnailURL,
-			"status", resp.StatusCode)
-		return nil
-	}
-
-	if len(thumbnail) == 0 {
-		return nil
-	}
-
-	contentType := ""
-	if resp != nil {
-		contentType = resp.Header.Get("Content-Type")
-	}
-	if isNonImageContentType(contentType) {
-		slog.Info("Skipping non-image Reddit thumbnail response",
-			"post", postRef,
-			"url", thumbnailURL,
-			"content_type", contentType)
-		return nil
-	}
-
-	resized, err := images.ResizeThumbnail(thumbnail)
-	if err != nil {
-		if contentType == "" {
-			contentType = http.DetectContentType(thumbnail)
-		}
-		slog.Info("Failed to resize Reddit thumbnail",
-			"post", postRef,
-			"url", thumbnailURL,
-			"content_type", contentType,
-			"error", err.Error())
-		return nil
-	}
-
-	return resized
+	return thumbnail
 }
 
 func (h *Handler) processRedlibImage(content []byte, response *http.Response) ([]gotgbot.InputMedia, func()) {
@@ -803,17 +746,13 @@ func (h *Handler) processAPIMedia(data *Data) ([]gotgbot.InputMedia, func(), err
 
 		if len(data.Preview.Images) > 0 && data.Preview.Images[0] != nil && data.Preview.Images[0].Source.URL != "" {
 			thumbnailURL := normalizeRedditMediaURL(data.Preview.Images[0].Source.URL)
-			if thumbnail, err := downloader.FetchBytesFromURL(thumbnailURL); err != nil {
-				slog.Info("Failed to download Reddit API thumbnail",
+			thumbnail, err := downloader.FetchThumbnail(lifecycle.ShutdownContext(), thumbnailURL, downloader.ThumbnailOptions{Filename: filename})
+			if err != nil {
+				slog.Info("Failed to prepare Reddit API thumbnail",
 					"post", fmt.Sprintf("%s/%s", h.subreddit, h.postID),
 					"error", err.Error())
-			} else if resized, err := images.ResizeThumbnail(thumbnail); err != nil {
-				slog.Info("Failed to resize Reddit API thumbnail",
-					"post", fmt.Sprintf("%s/%s", h.subreddit, h.postID),
-					"error", err.Error())
-			} else {
-				videoMedia.Thumbnail = downloader.InputFileFromBytes(filename, resized)
 			}
+			videoMedia.Thumbnail = thumbnail
 		}
 
 		return []gotgbot.InputMedia{videoMedia}, downloader.CombineCleanups(cleanups...), nil

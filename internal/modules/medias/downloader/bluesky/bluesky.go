@@ -2,7 +2,6 @@
 package bluesky
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -16,7 +15,7 @@ import (
 	"github.com/grafov/m3u8"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
-	"github.com/ruizlenato/smudgelord/internal/images"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -168,7 +167,7 @@ func getPlaylistAndThumbnailURLs(data BlueskyData) (string, string) {
 
 func (h *Handler) handleVideo(data BlueskyData) ([]gotgbot.InputMedia, func()) {
 	playlistURL, thumbnailURL := getPlaylistAndThumbnailURLs(data)
-	if playlistURL == "" || thumbnailURL == "" {
+	if playlistURL == "" {
 		return nil, nil
 	}
 	return h.handleVideoFromURLs(playlistURL, thumbnailURL)
@@ -235,27 +234,22 @@ func (h *Handler) handleVideoFromURLs(playlistURL, thumbnailURL string) ([]gotgb
 		return nil, nil
 	}
 
-	thumbnail, err := downloader.FetchBytesFromURL(thumbnailURL)
-	if err != nil {
-		slog.Error("Failed to download thumbnail",
-			"Post Info", []string{h.username, h.postID},
-			"Thumbnail URL", thumbnailURL,
-			"Error", err.Error())
-		return nil, cleanup
-	}
-
-	thumbnail, err = images.ResizeThumbnail(thumbnail)
-	if err != nil {
-		slog.Error("Failed to resize thumbnail",
-			"Post Info", []string{h.username, h.postID},
-			"Thumbnail URL", thumbnailURL,
-			"Error", err.Error())
-		return nil, cleanup
+	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Bluesky_%s_%s", h.username, h.postID))
+	var thumbnail gotgbot.InputFile
+	if thumbnailURL != "" {
+		var thumbErr error
+		thumbnail, thumbErr = downloader.FetchThumbnail(lifecycle.ShutdownContext(), thumbnailURL, downloader.ThumbnailOptions{Filename: filename})
+		if thumbErr != nil {
+			slog.Info("Failed to prepare thumbnail",
+				"Post Info", []string{h.username, h.postID},
+				"Thumbnail URL", thumbnailURL,
+				"Error", thumbErr.Error())
+		}
 	}
 
 	return []gotgbot.InputMedia{&gotgbot.InputMediaVideo{
-		Media:                 downloader.InputFileFromReader(utils.SanitizeString(fmt.Sprintf("SmudgeLord-Bluesky_%s_%s", h.username, h.postID)), file),
-		Thumbnail:             downloader.InputFileFromReader(utils.SanitizeString(fmt.Sprintf("SmudgeLord-Bluesky_%s_%s", h.username, h.postID)), bytes.NewReader(thumbnail)),
+		Media:                 downloader.InputFileFromReader(filename, file),
+		Thumbnail:             thumbnail,
 		Width:                 int64(width),
 		Height:                int64(height),
 		SupportsStreaming:     true,

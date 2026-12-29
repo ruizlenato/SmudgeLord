@@ -18,7 +18,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
-	"github.com/ruizlenato/smudgelord/internal/images"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -379,21 +379,21 @@ func tryVideoFromHTML(htmlContent, id string) (downloader.PostInfo, bool) {
 		return downloader.NewUnavailablePostInfo(id), true
 	}
 
-	var thumbnail []byte
+	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Facebook_%s", id))
+	var thumbnail gotgbot.InputFile
 	if thumbnailURL != "" {
-		thumbnail, err = downloadFile(thumbnailURL)
-		if err == nil && len(thumbnail) > 0 {
-			thumbnail, _ = images.ResizeThumbnail(thumbnail)
-		}
+		headers := downloader.CloneHeaders(downloader.GenericHeaders)
+		headers["User-Agent"] = userAgent
+		thumbnail, _ = downloader.FetchThumbnail(lifecycle.ShutdownContext(), thumbnailURL, downloader.ThumbnailOptions{
+			Filename: filename,
+			Headers:  headers,
+		})
 	}
 
-	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Facebook_%s", id))
 	media := &gotgbot.InputMediaVideo{
 		Media:             downloader.InputFileFromReader(filename, videoFile),
+		Thumbnail:         thumbnail,
 		SupportsStreaming: true,
-	}
-	if len(thumbnail) > 0 {
-		media.Thumbnail = downloader.InputFileFromBytes(filename, thumbnail)
 	}
 
 	return downloader.PostInfo{
@@ -672,24 +672,6 @@ func downloadPhotoCarousel(photoURLs []string, id, logContext string) ([]gotgbot
 		slog.Debug("Facebook: failed to download "+logContext, "ID", id, "Index", result.Index, "Error", result.Err)
 	}
 	return collection.Medias, collection.Incomplete, collection.Cleanup
-}
-
-func downloadFile(url string) ([]byte, error) {
-	headers := downloader.CloneHeaders(downloader.GenericHeaders)
-	headers["User-Agent"] = userAgent
-
-	response, err := downloader.DefaultRetryCaller().Request(url, httpclient.RequestParams{
-		Method:  "GET",
-		Headers: headers,
-	})
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", response.StatusCode)
-	}
-	return io.ReadAll(response.Body)
 }
 
 func extractPhotoURLs(htmlContent string) []string {

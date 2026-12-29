@@ -15,7 +15,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
-	"github.com/ruizlenato/smudgelord/internal/images"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -332,22 +332,7 @@ func (h *Handler) handleVideo(data *ShortcodeMedia) ([]gotgbot.InputMedia, func(
 		return nil, nil
 	}
 
-	var thumbnail gotgbot.InputFile
-	thumbnailURL := displayResourceURL(data.DisplayResources, data.DisplayURL)
-	if thumbnailURL == "" {
-		slog.Info("No thumbnail URL available, sending video without thumbnail",
-			"Post Info", []string{h.username, h.postID})
-	} else if thumbnailBytes, err := downloader.FetchBytesFromURL(thumbnailURL); err != nil {
-		slog.Warn("Failed to download thumbnail, sending video without thumbnail",
-			"Post Info", []string{h.username, h.postID},
-			"Error", err.Error())
-	} else if thumbnailBytes, err = images.ResizeThumbnail(thumbnailBytes); err != nil {
-		slog.Warn("Failed to resize thumbnail, sending video without thumbnail",
-			"Post Info", []string{h.username, h.postID},
-			"Error", err.Error())
-	} else {
-		thumbnail = downloader.InputFileFromBytes(filename, thumbnailBytes)
-	}
+	thumbnail := h.downloadThumbnail(displayResourceURL(data.DisplayResources, data.DisplayURL), filename)
 
 	return []gotgbot.InputMedia{&gotgbot.InputMediaVideo{
 		Media:                 downloader.InputFileFromReader(filename, stream),
@@ -376,12 +361,12 @@ func (h *Handler) handleImage(data *ShortcodeMedia) ([]gotgbot.InputMedia, func(
 
 func (h *Handler) handleSidecar(data *ShortcodeMedia) ([]gotgbot.InputMedia, func()) {
 	results := downloader.DownloadAllMedia(data.EdgeSidecarToChildren.Edges, func(index int, edge Edges) (gotgbot.InputMedia, func(), error) {
-		media, cleanup, err := h.downloadMedia(edge)
+		filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Instagram_%d_%s_%s", index, h.username, h.postID))
+		media, cleanup, err := h.downloadMedia(edge, filename)
 		if err != nil || media.file == nil {
 			return nil, cleanup, err
 		}
 
-		filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Instagram_%d_%s_%s", index, h.username, h.postID))
 		if !edge.Node.IsVideo {
 			return &gotgbot.InputMediaPhoto{
 				Media: downloader.InputFileFromReader(filename, media.file),
@@ -390,20 +375,10 @@ func (h *Handler) handleSidecar(data *ShortcodeMedia) ([]gotgbot.InputMedia, fun
 
 		videoMedia := &gotgbot.InputMediaVideo{
 			Media:             downloader.InputFileFromReader(filename, media.file),
+			Thumbnail:         media.thumbnail,
 			Width:             int64(data.Dimensions.Width),
 			Height:            int64(data.Dimensions.Height),
 			SupportsStreaming: true,
-		}
-		if media.thumbnail != nil {
-			thumbnail, err := images.ResizeThumbnail(media.thumbnail)
-			if err != nil {
-				slog.Error("Failed to resize thumbnail",
-					"Post Info", []string{h.username, h.postID},
-					"Error", err.Error())
-			}
-			if thumbnail != nil {
-				videoMedia.Thumbnail = downloader.InputFileFromBytes(filename, thumbnail)
-			}
 		}
 		return videoMedia, cleanup, nil
 	})
@@ -427,10 +402,23 @@ func displayResourceURL(resources []DisplayResources, displayURL string) string 
 
 type downloadedMedia struct {
 	file      io.ReadCloser
-	thumbnail []byte
+	thumbnail gotgbot.InputFile
 }
 
-func (h *Handler) downloadMedia(data Edges) (*downloadedMedia, func(), error) {
+func (h *Handler) downloadThumbnail(thumbnailURL, filename string) gotgbot.InputFile {
+	if thumbnailURL == "" {
+		return nil
+	}
+	thumbnail, err := downloader.FetchThumbnail(lifecycle.ShutdownContext(), thumbnailURL, downloader.ThumbnailOptions{Filename: filename})
+	if err != nil {
+		slog.Info("Failed to prepare thumbnail, sending video without thumbnail",
+			"Post Info", []string{h.username, h.postID},
+			"Error", err.Error())
+	}
+	return thumbnail
+}
+
+func (h *Handler) downloadMedia(data Edges, filename string) (*downloadedMedia, func(), error) {
 	var media downloadedMedia
 	var err error
 	var cleanup func()
@@ -444,16 +432,7 @@ func (h *Handler) downloadMedia(data Edges) (*downloadedMedia, func(), error) {
 	} else {
 		media.file, cleanup, err = fetchStreamWithRetry(data.Node.VideoURL)
 		if err == nil {
-			if url := displayResourceURL(data.Node.DisplayResources, data.Node.DisplayURL); url != "" {
-				thumbnail, thumbErr := downloader.FetchBytesFromURL(url)
-				if thumbErr != nil {
-					slog.Info("Failed to download thumbnail, sending video without thumbnail",
-						"Post Info", []string{h.username, h.postID},
-						"Error", thumbErr.Error())
-				} else {
-					media.thumbnail = thumbnail
-				}
-			}
+			media.thumbnail = h.downloadThumbnail(displayResourceURL(data.Node.DisplayResources, data.Node.DisplayURL), filename)
 		}
 	}
 	if err != nil {

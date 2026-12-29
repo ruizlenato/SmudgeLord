@@ -14,7 +14,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
-	"github.com/ruizlenato/smudgelord/internal/images"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -555,23 +555,11 @@ func (h *Handler) handleVideo(pinData *PinData) ([]gotgbot.InputMedia, func()) {
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Pinterest_%s", h.postID))
 	media := &gotgbot.InputMediaVideo{
 		Media:             downloader.InputFileFromReader(filename, stream),
+		Thumbnail:         h.downloadThumbnail(video.Thumbnail, filename),
 		SupportsStreaming: true,
 		Width:             int64(video.Width),
 		Height:            int64(video.Height),
 		Duration:          int64(video.Duration),
-	}
-
-	if video.Thumbnail != "" {
-		thumbnail, err := downloader.FetchBytesFromURL(video.Thumbnail)
-		if err == nil {
-			thumbnail, err = images.ResizeThumbnail(thumbnail)
-			if err != nil {
-				slog.Error("Failed to resize thumbnail", "Post", h.postID, "Error", err.Error())
-			}
-			if thumbnail != nil {
-				media.Thumbnail = downloader.InputFileFromReader(filename, bytes.NewReader(thumbnail))
-			}
-		}
 	}
 
 	return []gotgbot.InputMedia{media}, cleanup
@@ -587,26 +575,25 @@ func (h *Handler) handleHLSVideo(video *VideoVariant) ([]gotgbot.InputMedia, fun
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Pinterest_%s", h.postID))
 	media := &gotgbot.InputMediaVideo{
 		Media:             downloader.InputFileFromReader(filename, file),
+		Thumbnail:         h.downloadThumbnail(video.Thumbnail, filename),
 		SupportsStreaming: true,
 		Width:             int64(video.Width),
 		Height:            int64(video.Height),
 		Duration:          int64(video.Duration),
 	}
 
-	if video.Thumbnail != "" {
-		thumbnail, err := downloader.FetchBytesFromURL(video.Thumbnail)
-		if err == nil {
-			thumbnail, err = images.ResizeThumbnail(thumbnail)
-			if err != nil {
-				slog.Error("Failed to resize thumbnail", "Post", h.postID, "Error", err.Error())
-			}
-			if thumbnail != nil {
-				media.Thumbnail = downloader.InputFileFromReader(filename, bytes.NewReader(thumbnail))
-			}
-		}
-	}
-
 	return []gotgbot.InputMedia{media}, cleanup
+}
+
+func (h *Handler) downloadThumbnail(thumbnailURL, filename string) gotgbot.InputFile {
+	if thumbnailURL == "" {
+		return nil
+	}
+	thumbnail, err := downloader.FetchThumbnail(lifecycle.ShutdownContext(), thumbnailURL, downloader.ThumbnailOptions{Filename: filename})
+	if err != nil {
+		slog.Info("Failed to prepare thumbnail", "Post", h.postID, "Error", err.Error())
+	}
+	return thumbnail
 }
 
 func (h *Handler) handleImage(pinData *PinData) ([]gotgbot.InputMedia, func()) {
@@ -694,20 +681,11 @@ func (h *Handler) handleStoryPin(pinData *PinData) ([]gotgbot.InputMedia, func()
 			filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Pinterest_%d_%s", index, h.postID))
 			media := &gotgbot.InputMediaVideo{
 				Media:             downloader.InputFileFromReader(filename, stream),
+				Thumbnail:         h.downloadThumbnail(video.Thumbnail, filename),
 				SupportsStreaming: true,
 				Width:             int64(video.Width),
 				Height:            int64(video.Height),
 				Duration:          int64(video.Duration),
-			}
-
-			if video.Thumbnail != "" {
-				thumbnail, thumbErr := downloader.FetchBytesFromURL(video.Thumbnail)
-				if thumbErr == nil {
-					thumbnail, _ = images.ResizeThumbnail(thumbnail)
-					if thumbnail != nil {
-						media.Thumbnail = downloader.InputFileFromReader(filename, bytes.NewReader(thumbnail))
-					}
-				}
 			}
 
 			return media, cleanup, nil
