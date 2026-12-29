@@ -88,8 +88,9 @@ func announceSnapshot() (announceContent, string, string) {
 }
 
 func announceLanguageBlocks() []gotgbot.InputRichBlock {
-	buttons := make([]gotgbot.RichMessageButton, 0, len(database.AvailableLocales))
-	for _, locale := range database.AvailableLocales {
+	availableLocales := localization.AvailableLocales()
+	buttons := make([]gotgbot.RichMessageButton, 0, len(availableLocales))
+	for _, locale := range availableLocales {
 		loaded, ok := localization.GetBundle(locale)
 		if !ok {
 			slog.Error("Language not found in the cache", "lang", locale)

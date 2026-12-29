@@ -241,11 +241,12 @@ func languageMenuCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	i18n := localization.Get(ctx)
 
-	buttons := make([][]gotgbot.InlineKeyboardButton, 0, len(database.AvailableLocales))
-	for _, lang := range database.AvailableLocales {
+	availableLocales := localization.AvailableLocales()
+	buttons := make([][]gotgbot.InlineKeyboardButton, 0, len(availableLocales))
+	for _, lang := range availableLocales {
 		loaded, ok := localization.GetBundle(lang)
 		if !ok {
-			slog.Error("Language not found in the cache", "lang", lang, "availableLocales", database.AvailableLocales)
+			slog.Error("Language not found in the cache", "lang", lang, "availableLocales", availableLocales)
 			continue
 		}
 		languageFlag, _, _ := loaded.FormatMessage("language-flag")

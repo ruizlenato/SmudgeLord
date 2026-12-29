@@ -3,11 +3,14 @@ package localization
 
 import (
 	"database/sql"
+	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
-	"os"
-	"path/filepath"
+	"path"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,7 +22,13 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/database"
 )
 
-const defaultLanguage = "en_US"
+const (
+	defaultLanguage     = "en_US"
+	maxLangCacheEntries = 50000
+)
+
+//go:embed locales/*.ftl
+var localesFS embed.FS
 
 var (
 	LangBundles      = make(map[string]*fluent.Bundle)
@@ -32,6 +41,14 @@ var (
 	chatLangCache = make(map[int64]string)
 	userLangCache = make(map[int64]string)
 )
+
+func AvailableLocales() []string {
+	localesMutex.Lock()
+	locales := make([]string, len(loadedLocales))
+	copy(locales, loadedLocales)
+	localesMutex.Unlock()
+	return locales
+}
 
 func getCachedLanguage(chatID int64, isGroup bool) (string, bool) {
 	langCacheMu.RLock()
@@ -58,76 +75,86 @@ func SetCachedLanguage(chatID int64, isGroup bool, lang string) {
 		langCacheDB = database.DB
 	}
 	if isGroup {
+		if _, ok := chatLangCache[chatID]; !ok && len(chatLangCache) >= maxLangCacheEntries {
+			clear(chatLangCache)
+		}
 		chatLangCache[chatID] = lang
 	} else {
+		if _, ok := userLangCache[chatID]; !ok && len(userLangCache) >= maxLangCacheEntries {
+			clear(userLangCache)
+		}
 		userLangCache[chatID] = lang
 	}
 	langCacheMu.Unlock()
 }
 
 func LoadLanguages() error {
-	dir := "internal/localization/locales"
-	var wg sync.WaitGroup
+	entries, err := fs.ReadDir(localesFS, "locales")
+	if err != nil {
+		return fmt.Errorf("failed to read locales directory: %w", err)
+	}
 
-	localesMutex.Lock()
-	loadedLocales = nil
-	localesMutex.Unlock()
+	bundles := make(map[string]*fluent.Bundle, len(entries))
+	locales := make([]string, 0, len(entries))
+	var loadErrs []error
+
+	for _, entry := range entries {
+		if entry.IsDir() || path.Ext(entry.Name()) != ".ftl" {
+			continue
+		}
+
+		filePath := path.Join("locales", entry.Name())
+		langCode, bundle, err := loadLanguageFile(filePath)
+		if err != nil {
+			loadErrs = append(loadErrs, err)
+			continue
+		}
+
+		bundles[langCode] = bundle
+		locales = append(locales, langCode)
+	}
+
+	slices.Sort(locales)
 
 	langBundlesMutex.Lock()
 	clear(LangBundles)
+	for langCode, bundle := range bundles {
+		LangBundles[langCode] = bundle
+	}
 	langBundlesMutex.Unlock()
 
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return fmt.Errorf("error walking through directory: %w", err)
-		}
-
-		if !info.IsDir() && filepath.Ext(path) == ".ftl" {
-			wg.Add(1)
-			go processLanguageFile(path, &wg)
-		}
-		return nil
-	})
-
-	wg.Wait()
-
 	localesMutex.Lock()
+	loadedLocales = locales
 	database.AvailableLocales = make([]string, len(loadedLocales))
 	copy(database.AvailableLocales, loadedLocales)
 	localesMutex.Unlock()
 
-	return err
+	return errors.Join(loadErrs...)
 }
 
-func processLanguageFile(path string, wg *sync.WaitGroup) {
-	defer wg.Done()
-
-	langCode := filepath.Base(path[:len(path)-len(filepath.Ext(path))])
-	data, err := os.ReadFile(path)
+func loadLanguageFile(filePath string) (string, *fluent.Bundle, error) {
+	langCode := strings.TrimSuffix(path.Base(filePath), path.Ext(filePath))
+	data, err := localesFS.ReadFile(filePath)
 	if err != nil {
-		slog.Error("Couldn't read language file", "Path", path, "Error", err.Error())
-		return
+		return "", nil, fmt.Errorf("read language file %s: %w", filePath, err)
 	}
 
 	resource, parseErrors := fluent.NewResource(string(data))
 	if len(parseErrors) > 0 {
-		slog.Error("Couldn't parse language file", "Path", path, "Errors", parseErrors)
-		return
+		return "", nil, fmt.Errorf("parse language file %s: %v", filePath, parseErrors)
 	}
 
-	langBundle := fluent.NewBundle(language.MustParse(langCode))
+	langTag, err := language.Parse(langCode)
+	if err != nil {
+		return "", nil, fmt.Errorf("parse language tag %q: %w", langCode, err)
+	}
+
+	langBundle := fluent.NewBundle(langTag)
 	if errs := langBundle.AddResource(resource); len(errs) > 0 {
-		slog.Error("Couldn't add resource to language bundle", "LangCode", langCode, "Errors", errs)
-		return
+		return "", nil, fmt.Errorf("add resource for %s: %v", langCode, errs)
 	}
 
-	langBundlesMutex.Lock()
-	LangBundles[langCode] = langBundle
-	langBundlesMutex.Unlock()
-
-	localesMutex.Lock()
-	loadedLocales = append(loadedLocales, langCode)
-	localesMutex.Unlock()
+	return langCode, langBundle, nil
 }
 
 func createFormatContext(args map[string]any) *fluent.FormatContext {
