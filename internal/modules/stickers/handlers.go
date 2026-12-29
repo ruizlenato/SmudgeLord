@@ -830,10 +830,14 @@ func showKangPackSelection(b *gotgbot.Bot, ctx *ext.Context, packs []StickerPack
 	}
 	kd := KangData{StickerAction: stickerAction, StickerType: stickerType, FileID: fileID, Emoji: extractEmojis(ctx.EffectiveMessage.GetText(), ctx.EffectiveMessage.ReplyToMessage.Sticker)[0]}
 	if payload, err := json.Marshal(kd); err == nil {
-		_ = cache.SetCache(fmt.Sprintf("kang:%d:%d", ctx.EffectiveUser.Id, ctx.EffectiveMessage.MessageId), string(payload), 5*time.Minute)
+		_ = cache.SetCache(kangCacheKey("kang", ctx.EffectiveChat.Id, ctx.EffectiveUser.Id, ctx.EffectiveMessage.MessageId), string(payload), 5*time.Minute)
 	}
 	_, _ = b.SendMessage(ctx.EffectiveChat.Id, text.String(), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}, ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: buttons}, ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}})
 	return nil
+}
+
+func kangCacheKey(kind string, chatID, userID, messageID int64) string {
+	return fmt.Sprintf("%s:%d:%d:%d", kind, chatID, userID, messageID)
 }
 
 func kangPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
@@ -842,20 +846,16 @@ func kangPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	i18n := localization.Get(ctx)
 	chat := ctx.CallbackQuery.Message.GetChat()
-	listMsgID := ctx.CallbackQuery.Message.GetMessageId()
-	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
-		Text:      i18n("stealing-sticker"),
-		ChatId:    chat.Id,
-		MessageId: listMsgID,
-		ParseMode: gotgbot.ParseModeHTML,
-	})
 	parts := strings.Split(ctx.CallbackQuery.Data, " ")
-	if len(parts) != 3 {
+	if len(parts) != 3 || parts[0] != "kangPack" {
 		return nil
 	}
-	msgID, _ := strconv.ParseInt(parts[1], 10, 64)
-	packID, _ := strconv.ParseInt(parts[2], 10, 64)
-	key := fmt.Sprintf("kang:%d:%d", ctx.CallbackQuery.From.Id, msgID)
+	msgID, msgErr := strconv.ParseInt(parts[1], 10, 64)
+	packID, packErr := strconv.ParseInt(parts[2], 10, 64)
+	if msgErr != nil || packErr != nil || msgID <= 0 || packID <= 0 {
+		return nil
+	}
+	key := kangCacheKey("kang", chat.Id, ctx.CallbackQuery.From.Id, msgID)
 	payload, err := cache.GetCache(key)
 	if err != nil || payload == "" {
 		_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n("sticker-kang-expired"), ShowAlert: true})
@@ -866,7 +866,11 @@ func kangPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		answerKangErrorCallback(b, ctx.CallbackQuery.Id, ctx.CallbackQuery.From.Id, i18n, "Couldn't decode cached kang data", err)
 		return nil
 	}
-	packs, _ := getUserPacks(ctx.CallbackQuery.From.Id)
+	packs, err := getUserPacks(ctx.CallbackQuery.From.Id)
+	if err != nil {
+		answerKangErrorCallback(b, ctx.CallbackQuery.Id, ctx.CallbackQuery.From.Id, i18n, "Couldn't load sticker packs", err)
+		return nil
+	}
 	var target *StickerPack
 	for _, p := range packs {
 		if p.ID == packID {
@@ -878,6 +882,12 @@ func kangPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		answerKangErrorCallback(b, ctx.CallbackQuery.Id, ctx.CallbackQuery.From.Id, i18n, "Couldn't find selected sticker pack", nil)
 		return nil
 	}
+	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
+		Text:      i18n("stealing-sticker"),
+		ChatId:    chat.Id,
+		MessageId: ctx.CallbackQuery.Message.GetMessageId(),
+		ParseMode: gotgbot.ParseModeHTML,
+	})
 	from := ctx.CallbackQuery.From
 	_ = processKangIntoPack(b, i18n, kangTarget{
 		UserID:        from.Id,
@@ -950,7 +960,7 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 		if len(set.Stickers) >= 120 {
 			kd := KangData{StickerAction: stickerAction, StickerType: stickerType, FileID: uploadedFileID, Emoji: emoji}
 			if payload, err := json.Marshal(kd); err == nil {
-				_ = cache.SetCache(fmt.Sprintf("kangFull:%d:%d", target.UserID, target.MessageID), string(payload), 5*time.Minute)
+				_ = cache.SetCache(kangCacheKey("kangFull", target.ChatID, target.UserID, target.MessageID), string(payload), 5*time.Minute)
 			}
 			_, _ = b.SendMessage(target.ChatID, i18n("sticker-pack-full", map[string]any{"packName": utils.EscapeHTML(set.Title), "stickerCount": len(set.Stickers)}), &gotgbot.SendMessageOpts{
 				ParseMode: gotgbot.ParseModeHTML,
@@ -1020,12 +1030,15 @@ func createNewPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	i18n := localization.Get(ctx)
 	parts := strings.Split(ctx.CallbackQuery.Data, " ")
-	if len(parts) != 2 {
+	if len(parts) != 2 || parts[0] != "createNewPack" {
 		return nil
 	}
-	msgID, _ := strconv.ParseInt(parts[1], 10, 64)
+	msgID, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || msgID <= 0 {
+		return nil
+	}
 	userID := ctx.CallbackQuery.From.Id
-	cacheKey := fmt.Sprintf("kangFull:%d:%d", userID, msgID)
+	cacheKey := kangCacheKey("kangFull", ctx.CallbackQuery.Message.GetChat().Id, userID, msgID)
 	payload, err := cache.GetCache(cacheKey)
 	if err != nil || payload == "" {
 		_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n("sticker-kang-expired"), ShowAlert: true})
