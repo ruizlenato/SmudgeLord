@@ -195,11 +195,9 @@ func InputFileFromReader(filename string, r io.Reader) gotgbot.InputFile {
 // CombineCleanups returns a single cleanup function that calls all provided
 // cleanup functions. Nil cleanups are safely skipped.
 func CombineCleanups(cleanups ...func()) func() {
-	return func() {
-		for _, cleanup := range cleanups {
-			if cleanup != nil {
-				cleanup()
-			}
-		}
+	var group CleanupGroup
+	for _, cleanup := range cleanups {
+		group.Add(cleanup)
 	}
+	return group.Close
 }

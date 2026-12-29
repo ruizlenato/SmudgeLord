@@ -77,3 +77,34 @@ func downloadAllMediaWithLimits[T any](ctx context.Context, items []T, perPostLi
 	wg.Wait()
 	return ordered
 }
+
+type CleanupGroup struct {
+	mu        sync.Mutex
+	closed    bool
+	callbacks []func()
+}
+
+func (g *CleanupGroup) Add(cleanup func()) {
+	if cleanup == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		cleanup()
+		return
+	}
+	g.callbacks = append(g.callbacks, cleanup)
+	g.mu.Unlock()
+}
+
+func (g *CleanupGroup) Close() {
+	g.mu.Lock()
+	callbacks := g.callbacks
+	g.callbacks = nil
+	g.closed = true
+	g.mu.Unlock()
+	for i := len(callbacks) - 1; i >= 0; i-- {
+		callbacks[i]()
+	}
+}
