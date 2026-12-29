@@ -42,6 +42,7 @@ const (
 	maxVideoStickerBytes = 256 * 1024
 	defaultStickerEmoji  = "😸"
 	packSyncTTL          = 10 * time.Minute
+	maxPackSyncEntries   = 10000
 )
 
 var (
@@ -1383,6 +1384,16 @@ func syncUserPacks(b *gotgbot.Bot, userID int64) map[string]*gotgbot.StickerSet 
 	wg.Wait()
 
 	packSyncMu.Lock()
+	if len(packSyncedAt) >= maxPackSyncEntries {
+		for uid, ts := range packSyncedAt {
+			if time.Since(ts) >= packSyncTTL {
+				delete(packSyncedAt, uid)
+			}
+		}
+		if len(packSyncedAt) >= maxPackSyncEntries {
+			clear(packSyncedAt)
+		}
+	}
 	packSyncedAt[userID] = time.Now()
 	packSyncMu.Unlock()
 
