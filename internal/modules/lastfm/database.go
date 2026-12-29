@@ -1,11 +1,13 @@
 package lastfm
 
 import (
+	"context"
+
 	"github.com/ruizlenato/smudgelord/internal/database"
 )
 
-func setLastFMUsername(userID int64, lastFMUsername string) error {
-	_, err := database.DB.Exec("UPDATE users SET lastfm_username = ? WHERE id = ?;", lastFMUsername, userID)
+func setLastFMUsername(ctx context.Context, userID int64, lastFMUsername string) error {
+	_, err := database.DB.ExecContext(ctx, "UPDATE users SET lastfm_username = ? WHERE id = ?;", lastFMUsername, userID)
 	if err != nil {
 		return err
 	}

@@ -41,6 +41,10 @@ func setUserHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 }
 
 func StartSetUser(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Context) error {
+	return startSetUser(manager, b, ctx, lastFM.GetUser)
+}
+
+func startSetUser(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Context, getUser func(context.Context, string) error) error {
 	if ctx.EffectiveMessage == nil || ctx.EffectiveUser == nil {
 		return nil
 	}
@@ -51,8 +55,9 @@ func StartSetUser(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Contex
 
 	conv := manager.Start(chatID, userID, &conversation.ConversationOptions{Timeout: 5 * time.Minute})
 	defer conv.End()
+	conversationCtx := conv.Context()
 
-	msgAsk, err := conv.Ask(context.Background(), i18n("reply-with-lastfm-username"), &gotgbot.SendMessageOpts{
+	msgAsk, err := conv.Ask(conversationCtx, i18n("reply-with-lastfm-username"), &gotgbot.SendMessageOpts{
 		ParseMode: gotgbot.ParseModeHTML,
 		ReplyParameters: &gotgbot.ReplyParameters{
 			MessageId: ctx.EffectiveMessage.MessageId,
@@ -70,22 +75,17 @@ func StartSetUser(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Contex
 		return nil
 	}
 
-	if msgAsk.ReplyToMessage == nil || msgAsk.ReplyToMessage.GetMessageId() != conv.GetLastMessageID() {
-		_, _ = b.SendMessage(chatID, i18n("didnt-replied-with-lastfm-username"), &gotgbot.SendMessageOpts{
-			ParseMode:       gotgbot.ParseModeHTML,
-			ReplyParameters: &gotgbot.ReplyParameters{MessageId: msgAsk.GetMessageId()},
-			ReplyMarkup:     gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true},
-		})
-		return nil
-	}
-
 	username := strings.TrimPrefix(strings.TrimSpace(msgAsk.GetText()), "@")
-	if username == "" {
+	if username == "" || conversationCtx.Err() != nil {
 		return nil
 	}
 
-	if err := lastFM.GetUser(username); err != nil {
-		_, _ = b.SendMessage(chatID, i18n("invalid-lastfm-username"), &gotgbot.SendMessageOpts{
+	validationErr := getUser(conversationCtx, username)
+	if conversationCtx.Err() != nil {
+		return nil
+	}
+	if validationErr != nil {
+		_, _ = b.SendMessageWithContext(conversationCtx, chatID, i18n("invalid-lastfm-username"), &gotgbot.SendMessageOpts{
 			ParseMode:       gotgbot.ParseModeHTML,
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: msgAsk.GetMessageId()},
 			ReplyMarkup:     gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true},
@@ -93,11 +93,13 @@ func StartSetUser(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Contex
 		return nil
 	}
 
-	if err := setLastFMUsername(userID, username); err != nil {
-		slog.Error("Couldn't set LastFM username", "UserID", userID, "Username", username, "Error", err.Error())
+	if err := setLastFMUsername(conversationCtx, userID, username); err != nil {
+		if conversationCtx.Err() == nil {
+			slog.Error("Couldn't set LastFM username", "UserID", userID, "Username", username, "Error", err.Error())
+		}
 		return nil
 	}
-	_, _ = b.SendMessage(chatID, i18n("lastfm-username-saved"), &gotgbot.SendMessageOpts{
+	_, _ = b.SendMessageWithContext(conversationCtx, chatID, i18n("lastfm-username-saved"), &gotgbot.SendMessageOpts{
 		ParseMode:       gotgbot.ParseModeHTML,
 		ReplyParameters: &gotgbot.ReplyParameters{MessageId: msgAsk.GetMessageId()},
 		ReplyMarkup:     gotgbot.ReplyKeyboardRemove{RemoveKeyboard: true},

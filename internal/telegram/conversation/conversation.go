@@ -126,9 +126,8 @@ func (c *Conversation) checkAbort(msg *gotgbot.Message) bool {
 	})
 }
 
-func (c *Conversation) AwaitResponse(ctx context.Context) (*gotgbot.Message, error) {
-	response, err := c.await(ctx, 0, "")
-	return response.Message, err
+func (c *Conversation) Context() context.Context {
+	return c.ctx
 }
 
 type Response struct {
@@ -241,11 +240,16 @@ func (c *Conversation) GetLastMessageID() int64 {
 }
 
 func (c *Conversation) Ask(ctx context.Context, text string, opts *gotgbot.SendMessageOpts) (*gotgbot.Message, error) {
-	if _, err := c.SendMessage(ctx, text, opts); err != nil {
+	prompt, err := c.SendMessage(ctx, text, opts)
+	if err != nil {
 		return nil, fmt.Errorf("sending message: %w", err)
 	}
+	if prompt == nil || prompt.MessageId <= 0 {
+		return nil, fmt.Errorf("sent message has no prompt ID")
+	}
 
-	return c.AwaitResponse(ctx)
+	response, err := c.await(ctx, prompt.MessageId, "")
+	return response.Message, err
 }
 
 type conversationWait struct {
@@ -261,7 +265,7 @@ type conversationWait struct {
 func (w *conversationWait) match(ctx *ext.Context) Response {
 	key := w.conversation.key
 	if msg := ctx.Message; msg != nil && msg.Chat.Id == key.chatID && msg.From != nil && msg.From.Id == key.userID {
-		if w.promptID != 0 && (msg.From.IsBot || msg.ReplyToMessage == nil || msg.ReplyToMessage.MessageId != w.promptID) {
+		if msg.From.IsBot || msg.ReplyToMessage == nil || msg.ReplyToMessage.MessageId != w.promptID {
 			return Response{}
 		}
 		if len(msg.Entities) > 0 && msg.Entities[0].Type == "bot_command" && msg.Entities[0].Offset == 0 {

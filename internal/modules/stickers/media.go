@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,11 +24,25 @@ import (
 )
 
 func prepareStickerUpload(b *gotgbot.Bot, userID int64, fileID, stickerType, stickerAction string) (string, error) {
-	file, err := b.GetFile(fileID, nil)
-	if err != nil || file.FilePath == "" {
+	return prepareStickerUploadContext(lifecycle.ShutdownContext(), b, userID, fileID, stickerType, stickerAction)
+}
+
+func prepareStickerUploadContext(ctx context.Context, b *gotgbot.Bot, userID int64, fileID, stickerType, stickerAction string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	file, err := b.GetFileWithContext(ctx, fileID, nil)
+	if err != nil {
 		return "", fmt.Errorf("get file metadata: %w", err)
 	}
-	resp, err := stickerHTTPClient.Get(b.BotClient.FileURL(b.Token, file.FilePath, nil))
+	if file == nil || file.FilePath == "" {
+		return "", errors.New("source file path is missing")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, b.BotClient.FileURL(b.Token, file.FilePath, nil), nil)
+	if err != nil {
+		return "", fmt.Errorf("build source file request: %w", err)
+	}
+	resp, err := stickerHTTPClient.Do(request)
 	if err != nil {
 		return "", fmt.Errorf("download source file: %w", err)
 	}
@@ -44,7 +59,7 @@ func prepareStickerUpload(b *gotgbot.Bot, userID int64, fileID, stickerType, sti
 			return "", fmt.Errorf("resize sticker media: %w", err)
 		}
 	case "convert":
-		bodyBytes, err = convertVideo(bodyBytes)
+		bodyBytes, err = convertVideo(ctx, bodyBytes)
 		if err != nil {
 			return "", fmt.Errorf("convert video sticker media: %w", err)
 		}
@@ -58,7 +73,10 @@ func prepareStickerUpload(b *gotgbot.Bot, userID int64, fileID, stickerType, sti
 	}
 
 	stickerFilename := normalizeStickerFilename(filepath.Base(file.FilePath), stickerAction, stickerExt)
-	uploaded, err := b.UploadStickerFile(userID, gotgbot.InputFileByReader(stickerFilename, bytes.NewReader(bodyBytes)), stickerType, nil)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	uploaded, err := b.UploadStickerFileWithContext(ctx, userID, gotgbot.InputFileByReader(stickerFilename, bytes.NewReader(bodyBytes)), stickerType, nil)
 	if err != nil {
 		return "", fmt.Errorf("uploadStickerFile (%s, %d bytes): %w", stickerType, len(bodyBytes), err)
 	}
@@ -230,8 +248,7 @@ func runVideoStickerFFmpeg(ctx context.Context, inputPath, outputPath, fps, bitr
 	return res.Stderr, err
 }
 
-func convertVideo(input []byte) ([]byte, error) {
-	ctx := lifecycle.ShutdownContext()
+func convertVideo(ctx context.Context, input []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

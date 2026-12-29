@@ -2,6 +2,7 @@
 package lastfmapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,9 +36,9 @@ func sanitizeLastFMError(err error, apiKey string) error {
 	return errors.New(strings.ReplaceAll(msg, apiKey, "[REDACTED]"))
 }
 
-func (lfm *LastFM) GetUser(username string) error {
+func (lfm *LastFM) GetUser(ctx context.Context, username string) error {
 	apiKey := lfm.resolvedAPIKey()
-	response, err := httpclient.Request(lastFMAPI, httpclient.RequestParams{
+	response, err := httpclient.RequestContext(ctx, lastFMAPI, httpclient.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"method":  "user.getinfo",

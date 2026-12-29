@@ -1,7 +1,6 @@
 package stickers
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -63,7 +62,7 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	})
 	defer conv.End()
 
-	conversationCtx := context.Background()
+	conversationCtx := conv.Context()
 	titleMsg, err := conv.Ask(conversationCtx, i18n("stickers-newpack-title-request"), &gotgbot.SendMessageOpts{
 		ParseMode:       gotgbot.ParseModeHTML,
 		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
@@ -104,6 +103,12 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	if err != nil {
 		return handleConversationError(b, ctx, err, i18n, emojiPrompt.MessageId, false)
 	}
+	conversationCanceled := func() error {
+		return handleConversationError(b, ctx, conversation.ErrConversationCanceled, i18n, emojiPrompt.MessageId, false)
+	}
+	if conversationCtx.Err() != nil {
+		return conversationCanceled()
+	}
 
 	packEmoji := defaultStickerEmoji
 	if response.Callback != nil {
@@ -130,7 +135,13 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	if packEmoji == "" || strings.EqualFold(packEmoji, "skip") || strings.EqualFold(packEmoji, "pular") || strings.EqualFold(packEmoji, i18n("stickers-newpack-skip-button")) {
 		packEmoji = defaultStickerEmoji
 	}
+	if conversationCtx.Err() != nil {
+		return conversationCanceled()
+	}
 	packName, err := generateUniqueStickerSetName(b, ctx.EffectiveUser.Id)
+	if conversationCtx.Err() != nil {
+		return conversationCanceled()
+	}
 	if err != nil {
 		if errors.Is(err, errNoStickerSetName) {
 			_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("sticker-max-packs-reached", map[string]any{"maxPacks": maxPacks}), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
@@ -140,7 +151,10 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 		return nil
 	}
 
-	uploadedFileID, err := prepareStickerUpload(b, ctx.EffectiveUser.Id, fileID, stickerType, stickerAction)
+	uploadedFileID, err := prepareStickerUploadContext(conversationCtx, b, ctx.EffectiveUser.Id, fileID, stickerType, stickerAction)
+	if conversationCtx.Err() != nil {
+		return conversationCanceled()
+	}
 	if err != nil {
 		if isPrivateStartRequiredError(err) {
 			_, _ = b.DeleteMessage(chatID, emojiPrompt.MessageId, nil)
@@ -151,12 +165,15 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 		return nil
 	}
 
-	_, err = b.CreateNewStickerSet(ctx.EffectiveUser.Id, packName, packTitle, []gotgbot.InputSticker{{
+	_, err = b.CreateNewStickerSetWithContext(conversationCtx, ctx.EffectiveUser.Id, packName, packTitle, []gotgbot.InputSticker{{
 		Sticker:   gotgbot.InputFileByID(uploadedFileID),
 		Format:    stickerType,
 		EmojiList: []string{packEmoji},
 	}}, nil)
 	if err != nil {
+		if conversationCtx.Err() != nil {
+			return conversationCanceled()
+		}
 		if isPrivateStartRequiredError(err) {
 			_, _ = b.DeleteMessage(chatID, emojiPrompt.MessageId, nil)
 			sendPrivateStartRequiredMessage(b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), ctx.EffectiveMessage.MessageId, i18n)
