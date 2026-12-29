@@ -4,7 +4,6 @@ package config
 import (
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 
@@ -57,6 +56,19 @@ func sendEphemeralNotice(b *gotgbot.Bot, ctx *ext.Context, text string) {
 		opts.EphemeralMessageParameters = nil
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, text, opts)
 	}
+}
+
+func requireGroupAdminMessage(b *gotgbot.Bot, ctx *ext.Context) bool {
+	var userID int64
+	if ctx.EffectiveMessage.From != nil {
+		userID = ctx.EffectiveMessage.From.Id
+	}
+	if isGroupAdmin(b, ctx.EffectiveChat.Id, userID, ctx.EffectiveSender) {
+		return true
+	}
+	i18n := localization.Get(ctx)
+	sendEphemeralNotice(b, ctx, i18n("only-admins"))
+	return false
 }
 
 func requireGroupAdminCallback(b *gotgbot.Bot, ctx *ext.Context, chat gotgbot.Chat) bool {
@@ -113,6 +125,9 @@ func disableHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("only-groups"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 		return nil
 	}
+	if !requireGroupAdminMessage(b, ctx) {
+		return nil
+	}
 
 	i18n := localization.Get(ctx)
 	fields := strings.Fields(ctx.EffectiveMessage.GetText())
@@ -152,6 +167,9 @@ func enableHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if !isGroup(ctx) {
 		i18n := localization.Get(ctx)
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("only-groups"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
+		return nil
+	}
+	if !requireGroupAdminMessage(b, ctx) {
 		return nil
 	}
 
@@ -225,10 +243,10 @@ func languageMenuCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	buttons := make([][]gotgbot.InlineKeyboardButton, 0, len(database.AvailableLocales))
 	for _, lang := range database.AvailableLocales {
-		loaded, ok := localization.LangBundles[lang]
+		loaded, ok := localization.GetBundle(lang)
 		if !ok {
 			slog.Error("Language not found in the cache", "lang", lang, "availableLocales", database.AvailableLocales)
-			os.Exit(1)
+			continue
 		}
 		languageFlag, _, _ := loaded.FormatMessage("language-flag")
 		languageName, _, _ := loaded.FormatMessage("language-name")
@@ -302,13 +320,7 @@ func configHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	var userID int64
-	if ctx.EffectiveMessage.From != nil {
-		userID = ctx.EffectiveMessage.From.Id
-	}
-	if !isGroupAdmin(b, ctx.EffectiveChat.Id, userID, ctx.EffectiveSender) {
-		i18n := localization.Get(ctx)
-		sendEphemeralNotice(b, ctx, i18n("only-admins"))
+	if !requireGroupAdminMessage(b, ctx) {
 		return nil
 	}
 

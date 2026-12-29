@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -91,10 +90,10 @@ func announceSnapshot() (announceContent, string, string) {
 func announceLanguageBlocks() []gotgbot.InputRichBlock {
 	buttons := make([]gotgbot.RichMessageButton, 0, len(database.AvailableLocales))
 	for _, locale := range database.AvailableLocales {
-		loaded, ok := localization.LangBundles[locale]
+		loaded, ok := localization.GetBundle(locale)
 		if !ok {
 			slog.Error("Language not found in the cache", "lang", locale)
-			os.Exit(1)
+			continue
 		}
 
 		languageFlag, _, _ := loaded.FormatMessage("language-flag")

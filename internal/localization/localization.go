@@ -211,6 +211,13 @@ func GetForUser(userID int64) func(string, ...map[string]any) string {
 	return BundleFor(lang)
 }
 
+func GetBundle(lang string) (*fluent.Bundle, bool) {
+	langBundlesMutex.RLock()
+	bundle, ok := LangBundles[lang]
+	langBundlesMutex.RUnlock()
+	return bundle, ok
+}
+
 func BundleFor(lang string) func(string, ...map[string]any) string {
 	langBundlesMutex.RLock()
 	bundle, ok := LangBundles[lang]
