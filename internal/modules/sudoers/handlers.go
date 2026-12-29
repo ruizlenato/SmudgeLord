@@ -31,9 +31,10 @@ const (
 )
 
 type announceFailure struct {
-	ChatID int64  `json:"chat_id"`
-	Stage  string `json:"stage"`
-	Error  string `json:"error"`
+	ChatID   int64  `json:"chat_id"`
+	Stage    string `json:"stage"`
+	Category string `json:"category"`
+	Error    string `json:"error"`
 }
 
 type announceFailureReport struct {
@@ -42,6 +43,7 @@ type announceFailureReport struct {
 	BroadcastType string            `json:"broadcast_type"`
 	Sent          int               `json:"sent"`
 	Unsent        int               `json:"unsent"`
+	Unknown       int               `json:"delivery_unknown"`
 	Failures      []announceFailure `json:"failures"`
 }
 
@@ -107,13 +109,13 @@ func announceProgressBlocks(processed, successCount, errorCount, total int) []go
 			utils.RichBold("Sent:"),
 			utils.RichText(fmt.Sprintf(" %d", successCount)),
 			utils.RichText("  "),
-			utils.RichBold("Unsent:"),
+			utils.RichBold("Unconfirmed:"),
 			utils.RichText(fmt.Sprintf(" %d", errorCount)),
 		),
 	}
 }
 
-func announceReportBlocks(successCount, errorCount int) []gotgbot.InputRichBlock {
+func announceReportBlocks(successCount, errorCount, unknownCount int) []gotgbot.InputRichBlock {
 	return []gotgbot.InputRichBlock{
 		utils.RichParagraph(
 			utils.RichBold("Messages sent successfully:"),
@@ -123,6 +125,7 @@ func announceReportBlocks(successCount, errorCount int) []gotgbot.InputRichBlock
 			utils.RichBold("Messages unsent:"),
 			utils.RichText(fmt.Sprintf(" %d", errorCount)),
 		),
+		utils.RichParagraph(utils.RichBold("Delivery unknown:"), utils.RichText(fmt.Sprintf(" %d", unknownCount))),
 	}
 }
 
@@ -189,13 +192,72 @@ func sendAnnounce(ctx context.Context, b *gotgbot.Bot, chatID int64, content ann
 	}
 }
 
+func isPermanentAnnounceError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var telegramErr *gotgbot.TelegramError
+	if errors.As(err, &telegramErr) && telegramErr.Code == http.StatusForbidden {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	permanentMarkers := []string{
+		"forbidden:",
+		"chat not found",
+		"group chat was upgraded to a supergroup chat",
+		"topic_closed",
+		"chat_restricted",
+		"not enough rights",
+		"need administrator rights",
+		"channel direct messages topic must be specified",
+		"chat_write_forbidden",
+		"peer_id_invalid",
+		"user_is_blocked",
+		"have no rights to send a message",
+	}
+	for _, marker := range permanentMarkers {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func announceErrorCategory(err error) string {
+	var api *gotgbot.TelegramError
+	if !errors.As(err, &api) || api.Code >= 500 || api.Code == http.StatusRequestTimeout {
+		return "delivery_unknown"
+	}
+	if api.Code == http.StatusTooManyRequests {
+		return "rate_limited"
+	}
+	if isPermanentAnnounceError(err) {
+		return "permanent"
+	}
+	return "rejected"
+}
+
+func canFallbackAnnounce(err error) bool {
+	var api *gotgbot.TelegramError
+	if !errors.As(err, &api) || api.Code != http.StatusBadRequest || isPermanentAnnounceError(err) {
+		return false
+	}
+	description := strings.ToLower(api.Description)
+	for _, marker := range []string{"can't parse entities", "can't parse rich message", "invalid rich message", "unsupported rich message", "rich messages are not supported", "unsupported block type"} {
+		if strings.Contains(description, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func sendAnnounceOnce(ctx context.Context, b *gotgbot.Bot, chatID int64, content announceContent) (string, error) {
 	if len(content.blocks) > 0 {
 		_, err := b.SendRichMessageWithContext(ctx, chatID, gotgbot.InputRichMessage{Blocks: content.blocks}, &gotgbot.SendRichMessageOpts{})
 		if err == nil {
 			return "", nil
 		}
-		if _, isFloodWait := announceFloodWait(err); isFloodWait {
+		if !canFallbackAnnounce(err) || content.text == "" || ctx.Err() != nil {
 			return "rich", err
 		}
 
@@ -257,7 +319,7 @@ func announceBroadcast(b *gotgbot.Bot, chatID, messageID int64, content announce
 		return
 	}
 
-	var successCount, errorCount int
+	var successCount, errorCount, unknownCount int
 	ctx := utils.ShutdownContext()
 	var nextSend time.Time
 	failures := make([]announceFailure, 0, 32)
@@ -269,7 +331,7 @@ func announceBroadcast(b *gotgbot.Bot, chatID, messageID int64, content announce
 		}
 		nextSend = time.Now().Add(announceSendInterval)
 		onPause := func(resume time.Time) {
-			blocks := announceProgressBlocks(index, successCount, errorCount, len(chatIDs))
+			blocks := announceProgressBlocks(index, successCount, len(failures), len(chatIDs))
 			blocks = append(blocks, utils.RichParagraph(utils.RichText("Rate limited. Resuming at "+resume.UTC().Format(time.RFC3339))))
 			editAnnounceMessage(b, chatID, messageID, blocks)
 		}
@@ -283,33 +345,39 @@ func announceBroadcast(b *gotgbot.Bot, chatID, messageID int64, content announce
 			lastProgress = time.Now()
 		}
 		if err != nil {
-			errorCount++
-			failures = append(failures, announceFailure{ChatID: target, Stage: stage, Error: err.Error()})
+			category := announceErrorCategory(err)
+			if category == "delivery_unknown" {
+				unknownCount++
+			} else {
+				errorCount++
+			}
+			failures = append(failures, announceFailure{ChatID: target, Stage: stage, Category: category, Error: err.Error()})
 		} else {
 			successCount++
 		}
 
 		if index+1 < len(chatIDs) && time.Since(lastProgress) >= announceProgressInterval {
 			lastProgress = time.Now()
-			editAnnounceMessage(b, chatID, messageID, announceProgressBlocks(index+1, successCount, errorCount, len(chatIDs)))
+			editAnnounceMessage(b, chatID, messageID, announceProgressBlocks(index+1, successCount, len(failures), len(chatIDs)))
 		}
 	}
 
-	slog.Info("Announce broadcast finished", "Lang", lang, "Type", broadcastType, "Sent", successCount, "Unsent", errorCount)
-	editAnnounceMessage(b, chatID, messageID, announceReportBlocks(successCount, errorCount))
+	slog.Info("Announce broadcast finished", "Lang", lang, "Type", broadcastType, "Sent", successCount, "Unsent", errorCount, "Unknown", unknownCount)
+	editAnnounceMessage(b, chatID, messageID, announceReportBlocks(successCount, errorCount, unknownCount))
 
 	if len(failures) > 0 {
-		sendAnnounceFailureReport(b, failures, successCount, errorCount, lang, broadcastType)
+		sendAnnounceFailureReport(b, failures, successCount, errorCount, unknownCount, lang, broadcastType)
 	}
 }
 
-func sendAnnounceFailureReport(b *gotgbot.Bot, failures []announceFailure, successCount, errorCount int, lang, broadcastType string) {
+func sendAnnounceFailureReport(b *gotgbot.Bot, failures []announceFailure, successCount, errorCount, unknownCount int, lang, broadcastType string) {
 	report := announceFailureReport{
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		Language:      lang,
 		BroadcastType: broadcastType,
 		Sent:          successCount,
 		Unsent:        errorCount,
+		Unknown:       unknownCount,
 		Failures:      failures,
 	}
 
@@ -320,7 +388,7 @@ func sendAnnounceFailureReport(b *gotgbot.Bot, failures []announceFailure, succe
 	}
 
 	filename := fmt.Sprintf("announce-errors-%s.json", time.Now().UTC().Format("20060102-150405"))
-	caption := fmt.Sprintf("<b>Announce:</b> %d sent, %d unsent", successCount, errorCount)
+	caption := fmt.Sprintf("<b>Announce:</b> %d sent, %d unsent, %d unknown", successCount, errorCount, unknownCount)
 
 	if _, err := b.SendDocument(config.OwnerID, gotgbot.InputFileByReader(filename, bytes.NewReader(data)), &gotgbot.SendDocumentOpts{
 		Caption:   caption,
