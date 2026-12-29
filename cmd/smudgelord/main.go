@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -38,7 +39,7 @@ func main() {
 	}
 	flag.Parse()
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	conversation.SetShutdownContext(ctx)
@@ -70,10 +71,11 @@ func main() {
 		logChatID = 0
 	}
 
-	slog.SetDefault(slog.New(NewColorHandler(os.Stdout, &slog.HandlerOptions{
+	colorHandler := NewColorHandler(os.Stdout, &slog.HandlerOptions{
 		AddSource: true,
 		Level:     config.LogLevel,
-	}, b, logChatID)))
+	}, b, logChatID)
+	slog.SetDefault(slog.New(colorHandler))
 
 	if err := initializeServices(b, ctx, logChatID); err != nil {
 		slog.Error("failed to initialize services", "error", err.Error())
@@ -103,7 +105,7 @@ func main() {
 	}
 
 	interrupts := make(chan os.Signal, 2)
-	signal.Notify(interrupts, os.Interrupt)
+	signal.Notify(interrupts, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(interrupts)
 
 	go func() {
@@ -177,4 +179,5 @@ func main() {
 	}
 
 	closeDatabase()
+	colorHandler.Close()
 }

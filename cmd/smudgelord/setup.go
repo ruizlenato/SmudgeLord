@@ -10,9 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
@@ -54,14 +57,37 @@ func initializeServices(b *gotgbot.Bot, ctx context.Context, logChatID int64) er
 	return nil
 }
 
+const (
+	maxTelegramMessageRunes = 4096
+	telegramCodeOpen        = "\n<pre><code class=\"language-json\">"
+	telegramCodeClose       = "</code></pre>"
+)
+
+type attrEntry struct {
+	groups []string
+	attr   slog.Attr
+}
+
+type telegramLogState struct {
+	mu     sync.RWMutex
+	closed bool
+	logCh  chan string
+	done   chan struct{}
+	once   sync.Once
+}
+
 type ColorHandler struct {
-	handler slog.Handler
-	out     io.Writer
-	colors  map[slog.Level]string
-	opts    *slog.HandlerOptions
-	b       *gotgbot.Bot
-	chatID  int64
-	logCh   chan string
+	handler  slog.Handler
+	out      io.Writer
+	mu       *sync.Mutex
+	wdParent string
+	colors   map[slog.Level]string
+	opts     *slog.HandlerOptions
+	b        *gotgbot.Bot
+	chatID   int64
+	tg       *telegramLogState
+	attrs    []attrEntry
+	groups   []string
 }
 
 func NewColorHandler(out io.Writer, opts *slog.HandlerOptions, b *gotgbot.Bot, chatID int64) *ColorHandler {
@@ -69,12 +95,19 @@ func NewColorHandler(out io.Writer, opts *slog.HandlerOptions, b *gotgbot.Bot, c
 		opts = &slog.HandlerOptions{}
 	}
 
+	wdParent := ""
+	if wd, err := os.Getwd(); err == nil {
+		wdParent = filepath.Dir(wd)
+	}
+
 	h := &ColorHandler{
-		handler: slog.NewTextHandler(out, opts),
-		out:     out,
-		opts:    opts,
-		b:       b,
-		chatID:  chatID,
+		handler:  slog.NewTextHandler(out, opts),
+		out:      out,
+		mu:       &sync.Mutex{},
+		wdParent: wdParent,
+		opts:     opts,
+		b:        b,
+		chatID:   chatID,
 		colors: map[slog.Level]string{
 			slog.LevelError: "\033[0;31m",
 			slog.LevelWarn:  "\033[0;33m",
@@ -84,15 +117,33 @@ func NewColorHandler(out io.Writer, opts *slog.HandlerOptions, b *gotgbot.Bot, c
 	}
 
 	if b != nil && chatID != 0 {
-		h.logCh = make(chan string, 64)
+		h.tg = &telegramLogState{
+			logCh: make(chan string, 64),
+			done:  make(chan struct{}),
+		}
 		go h.telegramLogWorker()
 	}
 
 	return h
 }
 
+func (h *ColorHandler) Close() {
+	if h == nil || h.tg == nil {
+		return
+	}
+
+	h.tg.once.Do(func() {
+		h.tg.mu.Lock()
+		h.tg.closed = true
+		close(h.tg.logCh)
+		h.tg.mu.Unlock()
+		<-h.tg.done
+	})
+}
+
 func (h *ColorHandler) telegramLogWorker() {
-	for msg := range h.logCh {
+	defer close(h.tg.done)
+	for msg := range h.tg.logCh {
 		_, err := h.b.SendMessage(h.chatID, msg, &gotgbot.SendMessageOpts{
 			ParseMode:   gotgbot.ParseModeHTML,
 			RequestOpts: &gotgbot.RequestOpts{Timeout: 5 * time.Second},
@@ -108,6 +159,47 @@ func normalizeAttrValue(v any) any {
 		return err.Error()
 	}
 	return v
+}
+
+func addAttrToMap(target map[string]any, groups []string, a slog.Attr) bool {
+	a.Value = a.Value.Resolve()
+	if a.Equal(slog.Attr{}) {
+		return false
+	}
+
+	if a.Value.Kind() == slog.KindGroup {
+		groupAttrs := a.Value.Group()
+		if len(groupAttrs) == 0 {
+			return false
+		}
+		nextGroups := groups
+		if a.Key != "" {
+			nextGroups = append(slices.Clone(groups), a.Key)
+		}
+		added := false
+		for _, ga := range groupAttrs {
+			if addAttrToMap(target, nextGroups, ga) {
+				added = true
+			}
+		}
+		return added
+	}
+
+	if a.Key == "" {
+		return false
+	}
+
+	curr := target
+	for _, g := range groups {
+		next, ok := curr[g].(map[string]any)
+		if !ok {
+			next = make(map[string]any)
+			curr[g] = next
+		}
+		curr = next
+	}
+	curr[a.Key] = normalizeAttrValue(a.Value.Any())
+	return true
 }
 
 func (h *ColorHandler) Handle(ctx context.Context, r slog.Record) error {
@@ -131,8 +223,8 @@ func (h *ColorHandler) Handle(ctx context.Context, r slog.Record) error {
 			}
 
 			file := fs.File
-			if wd, err := os.Getwd(); err == nil {
-				if rel, err := filepath.Rel(filepath.Dir(wd), file); err == nil {
+			if h.wdParent != "" {
+				if rel, err := filepath.Rel(h.wdParent, file); err == nil {
 					file = "./" + rel
 				}
 			}
@@ -140,15 +232,22 @@ func (h *ColorHandler) Handle(ctx context.Context, r slog.Record) error {
 		}
 	}
 
+	hasAttrs := false
+	for _, entry := range h.attrs {
+		if addAttrToMap(attrs, entry.groups, entry.attr) {
+			hasAttrs = true
+		}
+	}
+
 	r.Attrs(func(a slog.Attr) bool {
-		if a.Key != "" {
-			attrs[a.Key] = normalizeAttrValue(a.Value.Any())
+		if addAttrToMap(attrs, h.groups, a) {
+			hasAttrs = true
 		}
 		return true
 	})
 
 	var jsonAttrs string
-	if r.NumAttrs() > 0 {
+	if hasAttrs {
 		jsonBytes, err := json.MarshalIndent(attrs, "", "  ")
 		if err == nil {
 			jsonAttrs = string(jsonBytes)
@@ -171,13 +270,60 @@ func (h *ColorHandler) Handle(ctx context.Context, r slog.Record) error {
 		terminalAttrs,
 	)
 
+	h.mu.Lock()
 	_, err := h.out.Write([]byte(msg))
+	h.mu.Unlock()
 	h.sendToTelegram(r, jsonAttrs)
 	return err
 }
 
+func escapeAndTruncate(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	escaped := html.EscapeString(s)
+	if utf8.RuneCountInString(escaped) <= maxRunes {
+		return escaped
+	}
+	if maxRunes <= 3 {
+		return strings.Repeat(".", maxRunes)
+	}
+	limit := maxRunes - 3
+	var b strings.Builder
+	count := 0
+	for _, r := range s {
+		enc := html.EscapeString(string(r))
+		n := utf8.RuneCountInString(enc)
+		if count+n > limit {
+			break
+		}
+		b.WriteString(enc)
+		count += n
+	}
+	b.WriteString("...")
+	return b.String()
+}
+
+func formatTelegramMessage(level slog.Level, msg string, jsonAttrs string) string {
+	prefix := fmt.Sprintf("<b>%s</b>: ", strings.ToUpper(level.String()))
+	remaining := maxTelegramMessageRunes - utf8.RuneCountInString(prefix)
+	if jsonAttrs == "" {
+		return prefix + escapeAndTruncate(msg, remaining)
+	}
+
+	escapedMsg := html.EscapeString(msg)
+	escapedMsgLen := utf8.RuneCountInString(escapedMsg)
+	codeTagsLen := utf8.RuneCountInString(telegramCodeOpen) + utf8.RuneCountInString(telegramCodeClose)
+	if escapedMsgLen+codeTagsLen+3 >= remaining {
+		return prefix + escapeAndTruncate(msg, remaining)
+	}
+
+	attrsBudget := remaining - escapedMsgLen - codeTagsLen
+	return prefix + escapedMsg + telegramCodeOpen + escapeAndTruncate(jsonAttrs, attrsBudget) + telegramCodeClose
+}
+
 func (h *ColorHandler) sendToTelegram(r slog.Record, jsonAttrs string) {
-	if h.b == nil || h.chatID == 0 {
+	if h.b == nil || h.chatID == 0 || h.tg == nil {
 		return
 	}
 
@@ -185,43 +331,57 @@ func (h *ColorHandler) sendToTelegram(r slog.Record, jsonAttrs string) {
 		return
 	}
 
-	message := fmt.Sprintf("<b>%s</b>: %s", strings.ToUpper(r.Level.String()), html.EscapeString(r.Message))
-	if jsonAttrs != "" {
-		message += "\n<pre><code class=\"language-json\">" + html.EscapeString(jsonAttrs) + "</code></pre>"
-	}
-	if len(message) > 4096 {
-		message = message[:4093] + "..."
-	}
+	message := formatTelegramMessage(r.Level, r.Message, jsonAttrs)
 
-	select {
-	case h.logCh <- message:
-	default:
-		// Drop message if channel is full to prevent goroutine buildup.
+	h.tg.mu.RLock()
+	if !h.tg.closed {
+		select {
+		case h.tg.logCh <- message:
+		default:
+		}
+	}
+	h.tg.mu.RUnlock()
+}
+
+func (h *ColorHandler) clone() *ColorHandler {
+	return &ColorHandler{
+		handler:  h.handler,
+		out:      h.out,
+		mu:       h.mu,
+		wdParent: h.wdParent,
+		opts:     h.opts,
+		b:        h.b,
+		chatID:   h.chatID,
+		colors:   h.colors,
+		tg:       h.tg,
+		attrs:    slices.Clone(h.attrs),
+		groups:   slices.Clone(h.groups),
 	}
 }
 
 func (h *ColorHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &ColorHandler{
-		handler: h.handler.WithAttrs(attrs),
-		out:     h.out,
-		opts:    h.opts,
-		b:       h.b,
-		chatID:  h.chatID,
-		colors:  h.colors,
-		logCh:   h.logCh,
+	if len(attrs) == 0 {
+		return h
 	}
+	clone := h.clone()
+	clone.handler = h.handler.WithAttrs(attrs)
+	for _, a := range attrs {
+		clone.attrs = append(clone.attrs, attrEntry{
+			groups: clone.groups,
+			attr:   a,
+		})
+	}
+	return clone
 }
 
 func (h *ColorHandler) WithGroup(name string) slog.Handler {
-	return &ColorHandler{
-		handler: h.handler.WithGroup(name),
-		out:     h.out,
-		opts:    h.opts,
-		b:       h.b,
-		chatID:  h.chatID,
-		colors:  h.colors,
-		logCh:   h.logCh,
+	if name == "" {
+		return h
 	}
+	clone := h.clone()
+	clone.handler = h.handler.WithGroup(name)
+	clone.groups = append(clone.groups, name)
+	return clone
 }
 
 func (h *ColorHandler) Enabled(ctx context.Context, level slog.Level) bool {
@@ -243,7 +403,7 @@ func startDatabaseBackupRoutine(ctx context.Context, b *gotgbot.Bot, logChatID i
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := sendDatabaseBackup(b); err != nil {
+				if err := sendDatabaseBackup(b, logChatID); err != nil {
 					slog.Error("failed to send database backup", "error", err.Error())
 				}
 			}
@@ -251,7 +411,7 @@ func startDatabaseBackupRoutine(ctx context.Context, b *gotgbot.Bot, logChatID i
 	}()
 }
 
-func sendDatabaseBackup(b *gotgbot.Bot) error {
+func sendDatabaseBackup(b *gotgbot.Bot, logChatID int64) error {
 	backupPath, err := database.CreateBackupFile()
 	if err != nil {
 		return err
@@ -269,7 +429,7 @@ func sendDatabaseBackup(b *gotgbot.Bot) error {
 	}
 	defer backupFile.Close()
 
-	_, err = b.SendDocument(config.LogChannelID, gotgbot.InputFileByReader(filepath.Base(backupPath), backupFile), &gotgbot.SendDocumentOpts{
+	_, err = b.SendDocument(logChatID, gotgbot.InputFileByReader(filepath.Base(backupPath), backupFile), &gotgbot.SendDocumentOpts{
 		Caption:   "<b>DATABASE BACKUP</b>",
 		ParseMode: gotgbot.ParseModeHTML,
 		RequestOpts: &gotgbot.RequestOpts{
