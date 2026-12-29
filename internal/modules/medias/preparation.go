@@ -9,6 +9,7 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
+	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -96,7 +97,7 @@ func normalizeMediaPhoto(media gotgbot.InputMedia, force bool) bool {
 		return false
 	}
 
-	data, err := utils.NormalizeTelegramPhoto(reader, force)
+	data, err := images.NormalizeTelegramPhoto(reader, force)
 	if err != nil {
 		slog.Info("Couldn't normalize photo for Telegram", "error", err)
 		return false

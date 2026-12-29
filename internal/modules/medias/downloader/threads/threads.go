@@ -15,6 +15,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
+	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/instagram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
@@ -387,7 +388,7 @@ func (h *Handler) downloadVideoThumbnail(filename string, candidates []ImageCand
 		return nil
 	}
 
-	resized, err := utils.ResizeThumbnail(thumbnail)
+	resized, err := images.ResizeThumbnail(thumbnail)
 	if err != nil {
 		slog.Info("Failed to resize thumbnail",
 			"Post Info", []string{h.username, h.postID},

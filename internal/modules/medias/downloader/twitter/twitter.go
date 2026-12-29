@@ -19,6 +19,7 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/database/cache"
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
+	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -408,7 +409,7 @@ func (h *Handler) downloadMedia(twitterMedia Media, showCaptionAbove bool) (gotg
 				cleanup()
 				return nil, nil, thumbErr
 			}
-			if resized, err := utils.ResizeThumbnail(thumbnail); err == nil {
+			if resized, err := images.ResizeThumbnail(thumbnail); err == nil {
 				videoMedia.Thumbnail = downloader.InputFileFromReader(filename, bytes.NewReader(resized))
 			} else {
 				slog.Error("Failed to resize thumbnail",
@@ -767,7 +768,7 @@ func (h *Handler) downloadFxMedia(twitterMedia FxTwitterMedia, index int) (gotgb
 				cleanup()
 				return nil, nil, thumbErr
 			}
-			if resized, err := utils.ResizeThumbnail(thumbnail); err == nil {
+			if resized, err := images.ResizeThumbnail(thumbnail); err == nil {
 				videoMedia.Thumbnail = downloader.InputFileFromReader(filename, bytes.NewReader(resized))
 			} else {
 				slog.Error("Failed to resize thumbnail",

@@ -16,6 +16,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 
 	"github.com/ruizlenato/smudgelord/internal/ffmpeg"
+	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/utils"
@@ -38,7 +39,7 @@ func prepareStickerUpload(b *gotgbot.Bot, userID int64, fileID, stickerType, sti
 	var stickerExt string
 	switch stickerAction {
 	case "resize":
-		bodyBytes, stickerExt, err = utils.ResizeSticker(bodyBytes)
+		bodyBytes, stickerExt, err = images.ResizeSticker(bodyBytes)
 		if err != nil {
 			return "", fmt.Errorf("resize sticker media: %w", err)
 		}
@@ -49,8 +50,8 @@ func prepareStickerUpload(b *gotgbot.Bot, userID int64, fileID, stickerType, sti
 		}
 	}
 
-	if stickerType == "static" && len(bodyBytes) > utils.MaxStaticStickerBytes {
-		return "", fmt.Errorf("static sticker too big after processing: %d bytes (limit: %d)", len(bodyBytes), utils.MaxStaticStickerBytes)
+	if stickerType == "static" && len(bodyBytes) > images.MaxStaticStickerBytes {
+		return "", fmt.Errorf("static sticker too big after processing: %d bytes (limit: %d)", len(bodyBytes), images.MaxStaticStickerBytes)
 	}
 	if stickerType == "video" && len(bodyBytes) > maxVideoStickerBytes {
 		return "", fmt.Errorf("video sticker too big after processing: %d bytes (limit: %d)", len(bodyBytes), maxVideoStickerBytes)

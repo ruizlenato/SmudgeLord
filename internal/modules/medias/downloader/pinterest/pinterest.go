@@ -14,6 +14,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
+	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -563,7 +564,7 @@ func (h *Handler) handleVideo(pinData *PinData) ([]gotgbot.InputMedia, func()) {
 	if video.Thumbnail != "" {
 		thumbnail, err := downloader.FetchBytesFromURL(video.Thumbnail)
 		if err == nil {
-			thumbnail, err = utils.ResizeThumbnail(thumbnail)
+			thumbnail, err = images.ResizeThumbnail(thumbnail)
 			if err != nil {
 				slog.Error("Failed to resize thumbnail", "Post", h.postID, "Error", err.Error())
 			}
@@ -595,7 +596,7 @@ func (h *Handler) handleHLSVideo(video *VideoVariant) ([]gotgbot.InputMedia, fun
 	if video.Thumbnail != "" {
 		thumbnail, err := downloader.FetchBytesFromURL(video.Thumbnail)
 		if err == nil {
-			thumbnail, err = utils.ResizeThumbnail(thumbnail)
+			thumbnail, err = images.ResizeThumbnail(thumbnail)
 			if err != nil {
 				slog.Error("Failed to resize thumbnail", "Post", h.postID, "Error", err.Error())
 			}
@@ -710,7 +711,7 @@ func (h *Handler) handleStoryPin(pinData *PinData) ([]gotgbot.InputMedia, func()
 			if video.Thumbnail != "" {
 				thumbnail, thumbErr := downloader.FetchBytesFromURL(video.Thumbnail)
 				if thumbErr == nil {
-					thumbnail, _ = utils.ResizeThumbnail(thumbnail)
+					thumbnail, _ = images.ResizeThumbnail(thumbnail)
 					if thumbnail != nil {
 						media.Thumbnail = downloader.InputFileFromReader(filename, bytes.NewReader(thumbnail))
 					}

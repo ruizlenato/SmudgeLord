@@ -24,6 +24,7 @@ import (
 	"github.com/grafov/m3u8"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
+	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -680,7 +681,7 @@ func (h *Handler) downloadThumbnail(content []byte, response *http.Response) []b
 		return nil
 	}
 
-	resized, err := utils.ResizeThumbnail(thumbnail)
+	resized, err := images.ResizeThumbnail(thumbnail)
 	if err != nil {
 		if contentType == "" {
 			contentType = http.DetectContentType(thumbnail)
@@ -853,7 +854,7 @@ func (h *Handler) processAPIMedia(data *Data) ([]gotgbot.InputMedia, func(), err
 				slog.Info("Failed to download Reddit API thumbnail",
 					"post", fmt.Sprintf("%s/%s", h.subreddit, h.postID),
 					"error", err.Error())
-			} else if resized, err := utils.ResizeThumbnail(thumbnail); err != nil {
+			} else if resized, err := images.ResizeThumbnail(thumbnail); err != nil {
 				slog.Info("Failed to resize Reddit API thumbnail",
 					"post", fmt.Sprintf("%s/%s", h.subreddit, h.postID),
 					"error", err.Error())

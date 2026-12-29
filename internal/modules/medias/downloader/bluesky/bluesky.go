@@ -16,6 +16,7 @@ import (
 	"github.com/grafov/m3u8"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
+	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -243,7 +244,7 @@ func (h *Handler) handleVideoFromURLs(playlistURL, thumbnailURL string) ([]gotgb
 		return nil, cleanup
 	}
 
-	thumbnail, err = utils.ResizeThumbnail(thumbnail)
+	thumbnail, err = images.ResizeThumbnail(thumbnail)
 	if err != nil {
 		slog.Error("Failed to resize thumbnail",
 			"Post Info", []string{h.username, h.postID},

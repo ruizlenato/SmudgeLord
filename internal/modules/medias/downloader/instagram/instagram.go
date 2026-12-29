@@ -15,6 +15,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
+	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -340,7 +341,7 @@ func (h *Handler) handleVideo(data *ShortcodeMedia) ([]gotgbot.InputMedia, func(
 		slog.Warn("Failed to download thumbnail, sending video without thumbnail",
 			"Post Info", []string{h.username, h.postID},
 			"Error", err.Error())
-	} else if thumbnailBytes, err = utils.ResizeThumbnail(thumbnailBytes); err != nil {
+	} else if thumbnailBytes, err = images.ResizeThumbnail(thumbnailBytes); err != nil {
 		slog.Warn("Failed to resize thumbnail, sending video without thumbnail",
 			"Post Info", []string{h.username, h.postID},
 			"Error", err.Error())
@@ -397,7 +398,7 @@ func (h *Handler) handleSidecar(data *ShortcodeMedia) ([]gotgbot.InputMedia, fun
 			SupportsStreaming: true,
 		}
 		if media.thumbnail != nil {
-			thumbnail, err := utils.ResizeThumbnail(media.thumbnail)
+			thumbnail, err := images.ResizeThumbnail(media.thumbnail)
 			if err != nil {
 				slog.Error("Failed to resize thumbnail",
 					"Post Info", []string{h.username, h.postID},

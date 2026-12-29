@@ -18,6 +18,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
+	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -382,7 +383,7 @@ func tryVideoFromHTML(htmlContent, id string) (downloader.PostInfo, bool) {
 	if thumbnailURL != "" {
 		thumbnail, err = downloadFile(thumbnailURL)
 		if err == nil && len(thumbnail) > 0 {
-			thumbnail, _ = utils.ResizeThumbnail(thumbnail)
+			thumbnail, _ = images.ResizeThumbnail(thumbnail)
 		}
 	}
 

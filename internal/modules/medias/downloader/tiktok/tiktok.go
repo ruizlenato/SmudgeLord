@@ -24,6 +24,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
+	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -930,7 +931,7 @@ func (h *Handler) handleVideo(tikTokData TikTokData) ([]gotgbot.InputMedia, func
 			return nil, nil
 		}
 		if len(thumbnail) > 0 {
-			thumbnail, _ = utils.ResizeThumbnail(thumbnail)
+			thumbnail, _ = images.ResizeThumbnail(thumbnail)
 		}
 	}
 
