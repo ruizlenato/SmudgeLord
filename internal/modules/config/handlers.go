@@ -14,8 +14,8 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/database"
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/middleware"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 func sendEphemeralNotice(b *gotgbot.Bot, ctx *ext.Context, text string) {
@@ -76,7 +76,7 @@ func disableableHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	i18n := localization.Get(ctx)
 	var text strings.Builder
 	text.WriteString(i18n("disableables-commands"))
-	for _, command := range utils.DisableableCommands {
+	for _, command := range middleware.DisableableCommands {
 		text.WriteString("\n- <code>")
 		text.WriteString(command)
 		text.WriteString("</code>")
@@ -113,17 +113,17 @@ func disableHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	command := utils.NormalizeCommand(fields[1])
+	command := middleware.NormalizeCommand(fields[1])
 	if command == "" {
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("disable-commands-usage"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}})
 		return nil
 	}
-	if !slices.Contains(utils.DisableableCommands, command) {
+	if !slices.Contains(middleware.DisableableCommands, command) {
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("command-not-deactivatable", map[string]any{"command": command}), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}})
 		return nil
 	}
 
-	if utils.CheckDisabledCommand(command, ctx.EffectiveChat.Id) {
+	if middleware.CheckDisabledCommand(command, ctx.EffectiveChat.Id) {
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("command-already-disabled", map[string]any{"command": command}), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}})
 		return nil
 	}
@@ -157,12 +157,12 @@ func enableHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	command := utils.NormalizeCommand(fields[1])
+	command := middleware.NormalizeCommand(fields[1])
 	if command == "" {
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("enable-commands-usage"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}})
 		return nil
 	}
-	if !utils.CheckDisabledCommand(command, ctx.EffectiveChat.Id) {
+	if !middleware.CheckDisabledCommand(command, ctx.EffectiveChat.Id) {
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("command-already-enabled", map[string]any{"command": command}), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}})
 		return nil
 	}

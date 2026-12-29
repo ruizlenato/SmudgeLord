@@ -19,6 +19,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/config"
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/middleware"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -491,16 +492,16 @@ func jsondumpHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func Load(dispatcher *ext.Dispatcher) {
-	dispatcher.AddHandler(utils.NewDisableableCommand("weather", weatherHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("clima", weatherHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("weather", weatherHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("clima", weatherHandler))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("_weather"), callbackWeather))
-	dispatcher.AddHandler(utils.NewDisableableCommand("translate", translateHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("tr", translateHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("translate", translateHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("tr", translateHandler))
 	dispatcher.AddHandler(handlers.NewInlineQuery(func(iq *gotgbot.InlineQuery) bool {
 		return strings.HasPrefix(iq.Query, "weather") || strings.HasPrefix(iq.Query, "clima")
 	}, weatherInlineQuery))
-	dispatcher.AddHandler(utils.NewDisableableCommand("slap", slapHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("jsondump", jsondumpHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("slap", slapHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("jsondump", jsondumpHandler))
 
 	telegram.SaveHelp("misc")
 }

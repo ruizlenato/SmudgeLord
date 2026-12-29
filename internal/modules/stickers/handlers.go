@@ -15,9 +15,9 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers/filters/callbackquery"
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/middleware"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/telegram/conversation"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 var (
@@ -207,12 +207,12 @@ func requirePrivateChat(b *gotgbot.Bot, ctx *ext.Context, i18n func(string, ...m
 
 func Load(dispatcher *ext.Dispatcher) {
 	convDispatcher = dispatcher
-	dispatcher.AddHandler(utils.NewDisableableCommand("getsticker", getStickerHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("kang", kangStickerHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("newpack", newPackHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("mypacks", myPacksHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("switch", switchHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("delpack", delPackHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("getsticker", getStickerHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("kang", kangStickerHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("newpack", newPackHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("mypacks", myPacksHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("switch", switchHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("delpack", delPackHandler))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("switchPack"), switchPackCallback))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("switchNone"), switchNoneCallback))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("dpSel"), delPackCallback))

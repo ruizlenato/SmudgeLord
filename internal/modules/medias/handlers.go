@@ -15,6 +15,7 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/middleware"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/bluesky"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/facebook"
@@ -28,7 +29,6 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/xiaohongshu"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/youtube"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 const (
@@ -146,7 +146,7 @@ func Load(dispatcher *ext.Dispatcher) {
 	dispatcher.AddHandler(handlers.NewMessage(func(m *gotgbot.Message) bool {
 		return m != nil && mediaRegex.MatchString(m.Text)
 	}, mediaDownloadHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("ytdl", youtubeDownloadHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("ytdl", youtubeDownloadHandler))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("_vid"), youtubeDownloadCallback))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("_aud"), youtubeDownloadCallback))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("_qvid"), variantDownloadCallback))

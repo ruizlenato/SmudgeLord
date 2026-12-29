@@ -12,9 +12,9 @@ import (
 	callbackquery "github.com/PaulSonOfLars/gotgbot/v2/ext/handlers/filters/callbackquery"
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/middleware"
 	lastFMAPI "github.com/ruizlenato/smudgelord/internal/modules/lastfm/api"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 var lastFM = lastFMAPI.Init()
@@ -136,17 +136,17 @@ func Load(dispatcher *ext.Dispatcher) {
 	convDispatcher = dispatcher
 
 	dispatcher.AddHandler(handlers.NewCommand("setuser", setUserHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("lastfm", musicHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("lmu", musicHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("lt", musicHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("np", musicHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("album", albmHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("alb", albmHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("lalb", albmHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("artist", artistHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("art", artistHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("lart", artistHandler))
-	dispatcher.AddHandler(utils.NewDisableableCommand("collage", collageHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("lastfm", musicHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("lmu", musicHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("lt", musicHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("np", musicHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("album", albmHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("alb", albmHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("lalb", albmHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("artist", artistHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("art", artistHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("lart", artistHandler))
+	dispatcher.AddHandler(middleware.NewDisableableCommand("collage", collageHandler))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("lfmcol"), collageCallbackHandler))
 
 	telegram.SaveHelp("lastfm")

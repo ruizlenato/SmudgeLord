@@ -2,7 +2,7 @@ package config
 
 import (
 	"github.com/ruizlenato/smudgelord/internal/database"
-	"github.com/ruizlenato/smudgelord/internal/utils"
+	"github.com/ruizlenato/smudgelord/internal/middleware"
 )
 
 func insertDisabledCommand(chatID int64, command string) error {
@@ -10,7 +10,7 @@ func insertDisabledCommand(chatID int64, command string) error {
 	if err != nil {
 		return err
 	}
-	utils.InvalidateDisabledCommandsCache(chatID)
+	middleware.InvalidateDisabledCommandsCache(chatID)
 	return nil
 }
 
@@ -19,7 +19,7 @@ func deleteDisabledCommand(chatID int64, command string) error {
 	if err != nil {
 		return err
 	}
-	utils.InvalidateDisabledCommandsCache(chatID)
+	middleware.InvalidateDisabledCommandsCache(chatID)
 	return nil
 }
 
