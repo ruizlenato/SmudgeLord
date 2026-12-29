@@ -34,6 +34,7 @@ var (
 	knownChats       = make(map[int64]struct{})
 	knownUsers       = make(map[int64]string)
 	mediaConfigCache = make(map[int64]ChatMediaConfig)
+	mediaConfigLocks [64]sync.Mutex
 )
 
 func setBoundedCacheEntry[K comparable, V any](m map[K]V, key K, value V) {
@@ -51,7 +52,16 @@ func resetKnownEntitiesCache() {
 	knownEntitiesMu.Unlock()
 }
 
+const mediaColumns = "mediasCaption, mediasAuto, mediasErrors, COALESCE(mediasDeleteLink, 0)"
+
+func mediaConfigLock(chatID int64) *sync.Mutex {
+	return &mediaConfigLocks[uint64(chatID)%uint64(len(mediaConfigLocks))]
+}
+
 func GetChatMediaConfig(chatID int64) (ChatMediaConfig, error) {
+	mu := mediaConfigLock(chatID)
+	mu.Lock()
+	defer mu.Unlock()
 	knownEntitiesMu.RLock()
 	cfg, cached := mediaConfigCache[chatID]
 	knownEntitiesMu.RUnlock()
@@ -59,15 +69,33 @@ func GetChatMediaConfig(chatID int64) (ChatMediaConfig, error) {
 		return cfg, nil
 	}
 
-	err := DB.QueryRow("SELECT mediasCaption, mediasAuto, mediasErrors, COALESCE(mediasDeleteLink, 0) FROM chats WHERE id = ?;", chatID).
-		Scan(&cfg.Caption, &cfg.Auto, &cfg.Errors, &cfg.DeleteLink)
+	return readMediaConfig(chatID, DB.QueryRow("SELECT "+mediaColumns+" FROM chats WHERE id = ?", chatID))
+}
+
+func ToggleMediaConfig(chatID int64, option string) (ChatMediaConfig, error) {
+	switch option {
+	case "mediasCaption", "mediasAuto", "mediasErrors", "mediasDeleteLink":
+	default:
+		return ChatMediaConfig{}, fmt.Errorf("unknown media option %q", option)
+	}
+	mu := mediaConfigLock(chatID)
+	mu.Lock()
+	defer mu.Unlock()
+	query := fmt.Sprintf("UPDATE chats SET %[1]s = NOT COALESCE(%[1]s, 0) WHERE id = ? RETURNING ", option)
+	return readMediaConfig(chatID, DB.QueryRow(query+mediaColumns, chatID))
+}
+
+func readMediaConfig(chatID int64, row *sql.Row) (ChatMediaConfig, error) {
+	var cfg ChatMediaConfig
+	err := row.Scan(&cfg.Caption, &cfg.Auto, &cfg.Errors, &cfg.DeleteLink)
 	if err != nil {
+		knownEntitiesMu.Lock()
+		delete(mediaConfigCache, chatID)
+		knownEntitiesMu.Unlock()
 		return cfg, err
 	}
 
-	knownEntitiesMu.Lock()
-	setBoundedCacheEntry(mediaConfigCache, chatID, cfg)
-	knownEntitiesMu.Unlock()
+	SetChatMediaConfig(chatID, cfg)
 	return cfg, nil
 }
 

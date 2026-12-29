@@ -44,7 +44,3 @@ func getDisabledCommands(chatID int64) ([]string, error) {
 
 	return commands, nil
 }
-
-func getMediaConfig(chatID int64) (database.ChatMediaConfig, error) {
-	return database.GetChatMediaConfig(chatID)
-}
