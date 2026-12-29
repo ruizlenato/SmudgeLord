@@ -59,6 +59,8 @@ type Conversation struct {
 	timeout       time.Duration
 	abortKeywords []string
 	canceled      atomic.Bool
+	cancelCh      chan struct{}
+	cancelOnce    sync.Once
 	lastMessageID atomic.Int64
 	manager       *Manager
 }
@@ -93,6 +95,7 @@ func (m *Manager) Start(chatID, userID int64, opts ...*ConversationOptions) *Con
 		userID:        userID,
 		timeout:       options.Timeout,
 		abortKeywords: options.AbortKeywords,
+		cancelCh:      make(chan struct{}),
 		manager:       m,
 	}
 
@@ -102,6 +105,11 @@ func (m *Manager) Start(chatID, userID int64, opts ...*ConversationOptions) *Con
 
 func (c *Conversation) cancel() {
 	c.canceled.Store(true)
+	c.cancelOnce.Do(func() {
+		if c.cancelCh != nil {
+			close(c.cancelCh)
+		}
+	})
 }
 
 func (c *Conversation) Cancel() {
@@ -113,7 +121,9 @@ func (c *Conversation) removeFromManager() {
 	if c.manager != nil {
 		c.manager.mu.Lock()
 		defer c.manager.mu.Unlock()
-		delete(c.manager.activeConversations, c.userID)
+		if c.manager.activeConversations[c.userID] == c {
+			delete(c.manager.activeConversations, c.userID)
+		}
 	}
 }
 
@@ -166,6 +176,8 @@ func (c *Conversation) AwaitResponse(ctx context.Context) (*gotgbot.Message, err
 			return nil, ErrConversationCanceled
 		}
 		return msg, nil
+	case <-c.cancelCh:
+		return nil, ErrConversationCanceled
 	case <-timer.C:
 		return nil, ErrConversationTimeout
 	case <-ctx.Done():
