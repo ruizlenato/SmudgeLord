@@ -3,6 +3,7 @@ package sudoers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +27,7 @@ const (
 	announceProgressInterval = 5 * time.Second
 	announceFloodRetries     = 5
 	announceDefaultFloodWait = 5 * time.Second
-	announceMaxFloodWait     = 60 * time.Second
+	announceSendInterval     = 35 * time.Millisecond
 )
 
 type announceFailure struct {
@@ -152,37 +153,45 @@ func announceFloodWait(err error) (time.Duration, bool) {
 	}
 
 	if telegramErr.ResponseParams != nil && telegramErr.ResponseParams.RetryAfter > 0 {
-		return min(time.Duration(telegramErr.ResponseParams.RetryAfter)*time.Second, announceMaxFloodWait), true
+		return time.Duration(telegramErr.ResponseParams.RetryAfter) * time.Second, true
 	}
 
 	return announceDefaultFloodWait, true
 }
 
-func sendAnnounce(b *gotgbot.Bot, chatID int64, content announceContent) (string, error) {
-	var lastStage string
-	var lastErr error
-
-	for attempt := 0; attempt < announceFloodRetries; attempt++ {
-		stage, err := sendAnnounceOnce(b, chatID, content)
-		if err == nil {
-			return "", nil
+func waitAnnouncement(ctx context.Context, until time.Time) error {
+	if delay := time.Until(until); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
 		}
-
-		lastStage, lastErr = stage, err
-		wait, isFloodWait := announceFloodWait(err)
-		if !isFloodWait {
-			return stage, err
-		}
-
-		time.Sleep(wait)
 	}
-
-	return lastStage, lastErr
+	return ctx.Err()
 }
 
-func sendAnnounceOnce(b *gotgbot.Bot, chatID int64, content announceContent) (string, error) {
+func sendAnnounce(ctx context.Context, b *gotgbot.Bot, chatID int64, content announceContent, onPause func(time.Time)) (string, error) {
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "canceled", err
+		}
+		stage, err := sendAnnounceOnce(ctx, b, chatID, content)
+		wait, limited := announceFloodWait(err)
+		if !limited || attempt == announceFloodRetries {
+			return stage, err
+		}
+		resume := time.Now().Add(wait)
+		onPause(resume)
+		if err := waitAnnouncement(ctx, resume); err != nil {
+			return stage, err
+		}
+	}
+}
+
+func sendAnnounceOnce(ctx context.Context, b *gotgbot.Bot, chatID int64, content announceContent) (string, error) {
 	if len(content.blocks) > 0 {
-		_, err := b.SendRichMessage(chatID, gotgbot.InputRichMessage{Blocks: content.blocks}, &gotgbot.SendRichMessageOpts{})
+		_, err := b.SendRichMessageWithContext(ctx, chatID, gotgbot.InputRichMessage{Blocks: content.blocks}, &gotgbot.SendRichMessageOpts{})
 		if err == nil {
 			return "", nil
 		}
@@ -190,14 +199,14 @@ func sendAnnounceOnce(b *gotgbot.Bot, chatID int64, content announceContent) (st
 			return "rich", err
 		}
 
-		_, classicErr := b.SendMessage(chatID, content.text, &gotgbot.SendMessageOpts{Entities: content.entities})
+		_, classicErr := b.SendMessageWithContext(ctx, chatID, content.text, &gotgbot.SendMessageOpts{Entities: content.entities})
 		if classicErr == nil {
 			return "", nil
 		}
 		return "classic", fmt.Errorf("rich: %v | classic: %w", err, classicErr)
 	}
 
-	_, err := b.SendMessage(chatID, content.text, &gotgbot.SendMessageOpts{Entities: content.entities})
+	_, err := b.SendMessageWithContext(ctx, chatID, content.text, &gotgbot.SendMessageOpts{Entities: content.entities})
 	if err == nil {
 		return "", nil
 	}
@@ -249,11 +258,30 @@ func announceBroadcast(b *gotgbot.Bot, chatID, messageID int64, content announce
 	}
 
 	var successCount, errorCount int
+	ctx := utils.ShutdownContext()
+	var nextSend time.Time
 	failures := make([]announceFailure, 0, 32)
 	lastProgress := time.Now()
 
 	for index, target := range chatIDs {
-		stage, err := sendAnnounce(b, target, content)
+		if waitAnnouncement(ctx, nextSend) != nil {
+			return
+		}
+		nextSend = time.Now().Add(announceSendInterval)
+		onPause := func(resume time.Time) {
+			blocks := announceProgressBlocks(index, successCount, errorCount, len(chatIDs))
+			blocks = append(blocks, utils.RichParagraph(utils.RichText("Rate limited. Resuming at "+resume.UTC().Format(time.RFC3339))))
+			editAnnounceMessage(b, chatID, messageID, blocks)
+		}
+		stage, err := sendAnnounce(ctx, b, target, content, onPause)
+		if ctx.Err() != nil {
+			return
+		}
+		if wait, limited := announceFloodWait(err); limited && index+1 < len(chatIDs) {
+			nextSend = time.Now().Add(wait)
+			onPause(nextSend)
+			lastProgress = time.Now()
+		}
 		if err != nil {
 			errorCount++
 			failures = append(failures, announceFailure{ChatID: target, Stage: stage, Error: err.Error()})
