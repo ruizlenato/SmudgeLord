@@ -2,6 +2,7 @@
 package downloader
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -127,15 +128,19 @@ func FetchBytesFromURL(media string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
+	response.Body.Close()
 
 	if hasM3U8Header(bodyBytes) {
-		tmpFile, err := DownloadM3U8(bytes.NewReader(bodyBytes), response.Request.URL, nil, nil)
+		baseURL, err := m3u8ResponseURL(response, media)
 		if err != nil {
 			return nil, err
 		}
-		defer tmpFile.Close()
+		tmpFile, err := DownloadM3U8(bytes.NewReader(bodyBytes), baseURL, nil, nil)
+		if err != nil {
+			return nil, err
+		}
 		defer os.Remove(tmpFile.Name())
+		defer tmpFile.Close()
 
 		newBytes, err := io.ReadAll(tmpFile)
 		if err != nil {
@@ -328,26 +333,29 @@ func FetchStreamFromURL(media string) (io.ReadCloser, func(), error) {
 		return nil, nil, err
 	}
 
-	contentType := ""
-	if response != nil && response.Header != nil {
-		contentType = strings.ToLower(response.Header.Get("Content-Type"))
+	buffered := bufio.NewReader(bodyStream)
+	prefix, err := buffered.Peek(64)
+	if err != nil && !errors.Is(err, io.EOF) {
+		bodyStream.Close()
+		return nil, nil, err
 	}
-
-	isM3U8 := strings.Contains(contentType, "application/vnd.apple.mpegurl") ||
-		strings.HasSuffix(strings.ToLower(media), ".m3u8")
+	baseURL, err := m3u8ResponseURL(response, media)
+	if err != nil {
+		bodyStream.Close()
+		return nil, nil, err
+	}
+	contentType := strings.ToLower(response.Header.Get("Content-Type"))
+	isM3U8 := hasM3U8Header(prefix) || strings.Contains(contentType, "mpegurl") ||
+		strings.HasSuffix(strings.ToLower(baseURL.Path), ".m3u8")
 
 	if isM3U8 {
-		bodyBytes, err := io.ReadAll(bodyStream)
+		bodyBytes, err := io.ReadAll(buffered)
 		_ = bodyStream.Close()
 		if err != nil {
 			return nil, nil, err
 		}
 
-		if response == nil || response.Request == nil || response.Request.URL == nil {
-			return nil, nil, fmt.Errorf("invalid m3u8 response URL")
-		}
-
-		tmpFile, err := DownloadM3U8(bytes.NewReader(bodyBytes), response.Request.URL, nil, nil)
+		tmpFile, err := DownloadM3U8(bytes.NewReader(bodyBytes), baseURL, nil, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -359,7 +367,10 @@ func FetchStreamFromURL(media string) (io.ReadCloser, func(), error) {
 		return tmpFile, cleanup, nil
 	}
 
-	return SpoolToTempFile(bodyStream)
+	return SpoolToTempFile(struct {
+		io.Reader
+		io.Closer
+	}{buffered, bodyStream})
 }
 
 type FetchInfo struct {
@@ -371,25 +382,37 @@ type FetchInfo struct {
 var extinfNoCommaRegex = regexp.MustCompile(`(?m)^(#EXTINF:-?[0-9.]+)[ \t]*$`)
 
 func decodeM3U8(body []byte) (m3u8.Playlist, m3u8.ListType, error) {
+	body = bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF})
 	return m3u8.DecodeFrom(bytes.NewReader(extinfNoCommaRegex.ReplaceAll(body, []byte("$1,"))), true)
 }
 
 func DownloadM3U8(body *bytes.Reader, m3u8URL *url.URL, client *http.Client, anubisSolver AnubisSolver) (*os.File, error) {
+	if body == nil {
+		return nil, errors.New("missing m3u8 playlist")
+	}
 	raw, err := io.ReadAll(body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read m3u8 playlist: %w", err)
 	}
-	playlist, _, err := decodeM3U8(raw)
+	mediaPlaylist, _, mediaURL, err := resolveM3U8Playlist(raw, m3u8URL, client, anubisSolver)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode m3u8 playlist: %s", err)
+		return nil, err
 	}
 
-	mediaPlaylist := playlist.(*m3u8.MediaPlaylist)
-	segmentCount := 0
+	segmentURLs := make([]string, 0, mediaPlaylist.Count())
 	for _, segment := range mediaPlaylist.Segments {
-		if segment != nil {
-			segmentCount++
+		if segment == nil {
+			continue
 		}
+		segmentURL, err := resolveM3U8Reference(mediaURL, segment.URI)
+		if err != nil {
+			return nil, fmt.Errorf("invalid m3u8 segment URL: %w", err)
+		}
+		segmentURLs = append(segmentURLs, segmentURL.String())
+	}
+	segmentCount := len(segmentURLs)
+	if segmentCount == 0 {
+		return nil, errors.New("no segments found in media playlist")
 	}
 
 	type segmentResult struct {
@@ -400,29 +423,32 @@ func DownloadM3U8(body *bytes.Reader, m3u8URL *url.URL, client *http.Client, anu
 
 	results := make(chan segmentResult, segmentCount)
 	segmentFiles := make([]string, segmentCount)
+	defer func() {
+		for _, fileName := range segmentFiles {
+			if fileName != "" {
+				os.Remove(fileName)
+			}
+		}
+	}()
 
 	const maxConcurrentSegments = 4
 	sem := make(chan struct{}, maxConcurrentSegments)
 	var wg sync.WaitGroup
 
-	for i, segment := range mediaPlaylist.Segments {
-		if segment == nil {
-			continue
-		}
-
+	for i, segmentURL := range segmentURLs {
 		wg.Add(1)
-		go func(index int, segment *m3u8.MediaSegment) {
+		go func(index int, segmentURL string) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			fileName, err := downloadSegment(buildSegmentURL(m3u8URL, segment), client, anubisSolver)
+			fileName, err := downloadSegment(segmentURL, client, anubisSolver)
 			results <- segmentResult{
 				index:    index,
 				fileName: fileName,
 				err:      err,
 			}
-		}(i, segment)
+		}(i, segmentURL)
 	}
 
 	go func() {
@@ -442,11 +468,7 @@ func DownloadM3U8(body *bytes.Reader, m3u8URL *url.URL, client *http.Client, anu
 	remainingFailures := 0
 	var firstErr error
 	for _, index := range failedIndexes {
-		segment := mediaPlaylist.Segments[index]
-		if segment == nil {
-			continue
-		}
-		fileName, err := downloadSegment(buildSegmentURL(m3u8URL, segment), client, anubisSolver)
+		fileName, err := downloadSegment(segmentURLs[index], client, anubisSolver)
 		if err != nil {
 			remainingFailures++
 			if firstErr == nil {
@@ -458,84 +480,105 @@ func DownloadM3U8(body *bytes.Reader, m3u8URL *url.URL, client *http.Client, anu
 	}
 
 	if remainingFailures > 0 {
-		for _, fileName := range segmentFiles {
-			if fileName != "" {
-				os.Remove(fileName)
-			}
-		}
-		return nil, fmt.Errorf("%d/%d segments failed to download (first: %v)", remainingFailures, segmentCount, firstErr)
+		return nil, fmt.Errorf("%d/%d segments failed to download (first: %w)", remainingFailures, segmentCount, firstErr)
 	}
 
-	cleanSegmentFiles := make([]string, 0, len(segmentFiles))
-	for _, fileName := range segmentFiles {
-		if fileName != "" {
-			cleanSegmentFiles = append(cleanSegmentFiles, fileName)
-		}
-	}
-
-	return mergeSegments(cleanSegmentFiles)
+	return mergeSegments(segmentFiles)
 }
 
 type AnubisSolver func(mediaURL string, client *http.Client) ([]byte, error)
 
 func ResolveM3U8Playlist(body []byte, baseURL *url.URL, client *http.Client, anubisSolver AnubisSolver) ([]byte, *url.URL, error) {
-	playlist, listType, err := decodeM3U8(body)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to decode m3u8 playlist: %w", err)
-	}
+	_, mediaBody, mediaURL, err := resolveM3U8Playlist(body, baseURL, client, anubisSolver)
+	return mediaBody, mediaURL, err
+}
 
-	if listType == m3u8.MEDIA {
-		return body, baseURL, nil
-	}
-
-	if listType == m3u8.MASTER {
-		masterPlaylist := playlist.(*m3u8.MasterPlaylist)
-
-		var bestVariant *m3u8.Variant
-		for _, v := range masterPlaylist.Variants {
-			if bestVariant == nil || v.Bandwidth > bestVariant.Bandwidth {
-				bestVariant = v
-			}
-		}
-		if bestVariant == nil {
-			return nil, nil, fmt.Errorf("no variant found in master playlist")
-		}
-
-		mediaPlaylistURL := BuildAbsoluteURL(baseURL, bestVariant.URI)
-
-		mediaBody, err := FetchWithClient(mediaPlaylistURL, client, anubisSolver)
+func resolveM3U8Playlist(body []byte, baseURL *url.URL, client *http.Client, anubisSolver AnubisSolver) (*m3u8.MediaPlaylist, []byte, *url.URL, error) {
+	const maxMasterDepth = 8
+	for depth := 0; ; depth++ {
+		playlist, _, err := decodeM3U8(body)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to fetch media playlist: %w", err)
+			return nil, nil, nil, fmt.Errorf("failed to decode m3u8 playlist: %w", err)
 		}
 
-		mediaBaseURL, _ := url.Parse(mediaPlaylistURL)
-		return mediaBody, mediaBaseURL, nil
+		switch playlist := playlist.(type) {
+		case *m3u8.MediaPlaylist:
+			return playlist, body, baseURL, nil
+		case *m3u8.MasterPlaylist:
+			if depth >= maxMasterDepth {
+				return nil, nil, nil, fmt.Errorf("m3u8 master playlist nesting exceeds %d", maxMasterDepth)
+			}
+			var bestVariant *m3u8.Variant
+			for _, variant := range playlist.Variants {
+				if variant != nil && variant.URI != "" && (bestVariant == nil || variant.Bandwidth > bestVariant.Bandwidth) {
+					bestVariant = variant
+				}
+			}
+			if bestVariant == nil {
+				return nil, nil, nil, errors.New("no variant found in master playlist")
+			}
+			variantURL, err := resolveM3U8Reference(baseURL, bestVariant.URI)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("invalid m3u8 variant URL: %w", err)
+			}
+			body, baseURL, err = fetchM3U8Playlist(variantURL.String(), client, anubisSolver)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("failed to fetch m3u8 variant: %w", err)
+			}
+		default:
+			return nil, nil, nil, fmt.Errorf("unexpected m3u8 playlist type: %T", playlist)
+		}
 	}
+}
 
-	return nil, nil, fmt.Errorf("unexpected playlist type: %v", listType)
+func fetchM3U8Playlist(playlistURL string, client *http.Client, anubisSolver AnubisSolver) ([]byte, *url.URL, error) {
+	body, resp, err := FetchWithClientAndResponse(playlistURL, client, anubisSolver)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, nil, fmt.Errorf("unexpected status %d fetching %s", resp.StatusCode, playlistURL)
+	}
+	baseURL, err := m3u8ResponseURL(resp, playlistURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	return body, baseURL, nil
+}
+
+func m3u8ResponseURL(response *http.Response, fallback string) (*url.URL, error) {
+	if response != nil && response.Request != nil && response.Request.URL != nil {
+		return response.Request.URL, nil
+	}
+	return url.Parse(fallback)
+}
+
+func resolveM3U8Reference(baseURL *url.URL, uri string) (*url.URL, error) {
+	if uri == "" {
+		return nil, errors.New("missing playlist URI")
+	}
+	reference, err := url.Parse(uri)
+	if err != nil {
+		return nil, err
+	}
+	if baseURL != nil {
+		reference = baseURL.ResolveReference(reference)
+	}
+	if (reference.Scheme != "http" && reference.Scheme != "https") || reference.Host == "" {
+		return nil, fmt.Errorf("expected an absolute HTTP URL for %q", uri)
+	}
+	return reference, nil
 }
 
 func FetchM3U8ToFile(playlistURL string, client *http.Client, anubisSolver AnubisSolver) (*os.File, func(), error) {
-	body, resp, err := FetchWithClientAndResponse(playlistURL, client, anubisSolver)
+	body, baseURL, err := fetchM3U8Playlist(playlistURL, client, anubisSolver)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to fetch m3u8 playlist: %w", err)
 	}
 
-	var baseURL *url.URL
-	if resp != nil && resp.Request != nil && resp.Request.URL != nil {
-		baseURL = resp.Request.URL
-	} else {
-		baseURL, _ = url.Parse(playlistURL)
-	}
-
-	mediaBody, mediaBaseURL, err := ResolveM3U8Playlist(body, baseURL, client, anubisSolver)
+	tmpFile, err := DownloadM3U8(bytes.NewReader(body), baseURL, client, anubisSolver)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to resolve m3u8 playlist: %w", err)
-	}
-
-	tmpFile, err := DownloadM3U8(bytes.NewReader(mediaBody), mediaBaseURL, client, anubisSolver)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to download m3u8 segments: %w", err)
+		return nil, nil, fmt.Errorf("failed to download m3u8 playlist: %w", err)
 	}
 
 	cleanup := func() {
@@ -613,10 +656,6 @@ func BuildAbsoluteURL(base *url.URL, uri string) string {
 	return fmt.Sprintf("%s://%s%s/%s", base.Scheme, base.Host, path.Dir(base.Path), uri)
 }
 
-func buildSegmentURL(m3u8URL *url.URL, segment *m3u8.MediaSegment) string {
-	return BuildAbsoluteURL(m3u8URL, segment.URI)
-}
-
 func downloadSegment(segmentURL string, client *http.Client, anubisSolver AnubisSolver) (string, error) {
 	return utils.RetryWithBackoff(
 		func() (string, error) {
@@ -640,24 +679,26 @@ func mergeSegments(segmentFiles []string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer listFile.Close()
 	defer os.Remove(listFile.Name())
+	defer listFile.Close()
+
+	for _, segmentFile := range segmentFiles {
+		if _, err := fmt.Fprintf(listFile, "file '%s'\n", strings.ReplaceAll(segmentFile, "'", `'\''`)); err != nil {
+			return nil, err
+		}
+	}
+	if err := listFile.Close(); err != nil {
+		return nil, err
+	}
 
 	file, err := os.CreateTemp("", "SmudgeLord*.mp4")
 	if err != nil {
 		return nil, err
 	}
-
-	defer func() {
-		for _, segmentFile := range segmentFiles {
-			os.Remove(segmentFile)
-		}
-	}()
-
-	for _, segmentFile := range segmentFiles {
-		if _, err := fmt.Fprintf(listFile, "file '%s'\n", segmentFile); err != nil {
-			return nil, err
-		}
+	outputPath := file.Name()
+	if err := file.Close(); err != nil {
+		os.Remove(outputPath)
+		return nil, err
 	}
 
 	cmd := exec.Command("ffmpeg", "-y",
@@ -665,14 +706,17 @@ func mergeSegments(segmentFiles []string) (*os.File, error) {
 		"-safe", "0",
 		"-i", listFile.Name(),
 		"-c", "copy",
-		file.Name())
-	err = cmd.Run()
-	if err != nil {
-		file.Close()
-		os.Remove(file.Name())
+		outputPath)
+	if err := cmd.Run(); err != nil {
+		os.Remove(outputPath)
 		return nil, err
 	}
 
+	file, err = os.OpenFile(outputPath, os.O_RDWR, 0)
+	if err != nil {
+		os.Remove(outputPath)
+		return nil, err
+	}
 	return file, nil
 }
 
