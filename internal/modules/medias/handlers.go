@@ -13,6 +13,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers"
 	callbackquery "github.com/PaulSonOfLars/gotgbot/v2/ext/handlers/filters/callbackquery"
 
+	"github.com/ruizlenato/smudgelord/internal/database"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/middleware"
@@ -81,41 +82,34 @@ func processMedia(text string, opts downloader.Options) downloader.PostInfo {
 	return postInfo
 }
 
-func shouldProcessMedia(message *gotgbot.Message) bool {
-	if message == nil {
-		return false
-	}
-
-	if strings.HasPrefix(message.Text, "/dl") || telegram.IsPrivateChat(&message.Chat) {
-		return true
-	}
-
-	return getMediasAuto(message.Chat.Id)
-}
-
 func mediaDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
-	if ctx.EffectiveMessage == nil || !shouldProcessMedia(ctx.EffectiveMessage) {
+	msg := ctx.EffectiveMessage
+	if msg == nil {
 		return nil
 	}
-	if !canPostInChat(b, &ctx.EffectiveMessage.Chat) {
+	cfg := mediaConfig(msg.Chat)
+	if !cfg.Auto && !telegram.IsPrivateChat(&msg.Chat) && !strings.HasPrefix(msg.Text, "/dl") {
+		return nil
+	}
+	if !canPostInChat(b, &msg.Chat) {
 		return nil
 	}
 	i18n := localization.Get(ctx)
-	url, found := extractURL(ctx.EffectiveMessage.Text)
+	url, found := extractURL(msg.Text)
 	if !found {
-		sendMessageWithEphemeralFallback(b, ctx.EffectiveMessage.Chat.Id, i18n("no-link-provided"), &gotgbot.SendMessageOpts{
+		sendMessageWithEphemeralFallback(b, msg.Chat.Id, i18n("no-link-provided"), &gotgbot.SendMessageOpts{
 			ParseMode:                  gotgbot.ParseModeHTML,
-			ReplyParameters:            &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
+			ReplyParameters:            &gotgbot.ReplyParameters{MessageId: msg.MessageId},
 			EphemeralMessageParameters: ephemeralParams(ctx),
 		})
 		return nil
 	}
 
-	downloadAndSend(b, ctx, url, i18n)
+	downloadAndSend(b, ctx, url, i18n, cfg)
 	return nil
 }
 
-func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(string, ...map[string]any) string) bool {
+func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(string, ...map[string]any) string, cfg database.ChatMediaConfig) bool {
 	postInfo, flight, release, err := acquireSharedDelivery(lifecycle.ShutdownContext(), url, func() downloader.PostInfo {
 		return processMedia(url, downloader.Options{BotPremium: b.User.IsPremium})
 	})
@@ -128,7 +122,7 @@ func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(str
 	defer release()
 
 	if len(postInfo.Medias) == 0 && postInfo.Article == nil {
-		handleNoMediaNotice(b, ctx, postInfo, i18n)
+		handleNoMediaNotice(b, ctx, postInfo, i18n, cfg.Errors)
 		return false
 	}
 
@@ -136,7 +130,7 @@ func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(str
 		return false
 	}
 
-	return flight.sendMedia(b, ctx, postInfo, url, i18n)
+	return flight.sendMedia(b, ctx, postInfo, url, i18n, cfg.Caption)
 }
 
 func Load(dispatcher *ext.Dispatcher) {

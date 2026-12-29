@@ -277,6 +277,7 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	})
 
 	postURL := fmt.Sprintf("https://x.com/i/web/status/%s", data[1])
+	cfg := mediaConfig(chat)
 	postInfo := processMedia(postURL, downloader.Options{
 		BotPremium:       b.User.IsPremium,
 		ForceSmallVideos: !big,
@@ -308,7 +309,7 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		Chat:      chat,
 		From:      &gotgbot.User{Id: ctx.CallbackQuery.From.Id},
 	}
-	if (*downloadFlight)(nil).sendMedia(b, ctx, postInfo, postURL, i18n) {
+	if (*downloadFlight)(nil).sendMedia(b, ctx, postInfo, postURL, i18n, cfg.Caption) {
 		success = true
 		_, _ = b.DeleteMessageWithContext(context.Background(), chat.Id, noticeMessageID, nil)
 	} else {

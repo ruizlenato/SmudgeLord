@@ -252,7 +252,7 @@ func deleteLinkMessageIfEnabled(b *gotgbot.Bot, chat gotgbot.Chat, messageID int
 	}
 }
 
-func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string) bool {
+func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string, showCaption bool) bool {
 	msg := ctx.EffectiveMessage
 	if msg == nil {
 		return false
@@ -261,7 +261,7 @@ func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo do
 	var sent []gotgbot.Message
 	expected := len(postInfo.Medias)
 	sentAsArticle := false
-	if !telegram.IsPrivateChat(&msg.Chat) && !getMediasCaption(msg.Chat.Id) {
+	if !telegram.IsPrivateChat(&msg.Chat) && !showCaption {
 		text := i18n("open-link", map[string]any{"service": postInfo.Service})
 		delivery.Caption = fmt.Sprintf("<a href='%s'>🔗 %s</a>", html.EscapeString(url), html.EscapeString(text))
 	} else if postInfo.Article != nil {

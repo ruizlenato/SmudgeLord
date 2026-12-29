@@ -62,7 +62,7 @@ func sendRichMessageWithEphemeralFallback(b *gotgbot.Bot, chatID int64, richMess
 	}
 }
 
-func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, i18n func(string, ...map[string]any) string) {
+func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, i18n func(string, ...map[string]any) string, showErrors bool) {
 	chatID := ctx.EffectiveMessage.Chat.Id
 	chatType := ctx.EffectiveMessage.Chat.Type
 
@@ -134,7 +134,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 			return
 		}
 		if postInfo.Unavailable {
-			if telegram.IsGroupLikeChat(chatType) && postInfo.UnavailableReason == "" && !getMediasErrors(chatID) {
+			if telegram.IsGroupLikeChat(chatType) && postInfo.UnavailableReason == "" && !showErrors {
 				return
 			}
 			sendNoMediaNotice(b, ctx, postInfo, i18n)
@@ -142,7 +142,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 		return
 	}
 
-	if telegram.IsGroupLikeChat(chatType) && !getMediasErrors(chatID) {
+	if telegram.IsGroupLikeChat(chatType) && !showErrors {
 		return
 	}
 	sendNoMediaNotice(b, ctx, postInfo, i18n)
