@@ -50,7 +50,7 @@ func startHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	if ctx.EffectiveMessage.Chat.Type == gotgbot.ChatTypeGroup || ctx.EffectiveMessage.Chat.Type == gotgbot.ChatTypeSupergroup {
-		_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("start-message-group", map[string]any{"botName": botUser.FirstName}), &gotgbot.SendMessageOpts{
+		_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("start-message-group", map[string]any{"botName": html.EscapeString(botUser.FirstName)}), &gotgbot.SendMessageOpts{
 			ParseMode:       gotgbot.ParseModeHTML,
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 			ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{
@@ -61,9 +61,13 @@ func startHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
+	var userFirstName string
+	if ctx.EffectiveUser != nil {
+		userFirstName = html.EscapeString(ctx.EffectiveUser.FirstName)
+	}
 	_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("start-message", map[string]any{
-		"userFirstName": ctx.EffectiveUser.FirstName,
-		"botName":       botUser.FirstName,
+		"userFirstName": userFirstName,
+		"botName":       html.EscapeString(botUser.FirstName),
 	}), &gotgbot.SendMessageOpts{
 		ParseMode:          gotgbot.ParseModeHTML,
 		LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
@@ -87,7 +91,7 @@ func startCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	firstName := ctx.CallbackQuery.From.FirstName
 
 	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
-		Text:               i18n("start-message", map[string]any{"userFirstName": firstName, "botName": botUser.FirstName}),
+		Text:               i18n("start-message", map[string]any{"userFirstName": html.EscapeString(firstName), "botName": html.EscapeString(botUser.FirstName)}),
 		ChatId:             chat.Id,
 		MessageId:          msgID,
 		ParseMode:          gotgbot.ParseModeHTML,
