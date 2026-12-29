@@ -24,7 +24,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
-const lastFMAPI = "http://ws.audioscrobbler.com/2.0"
+const lastFMAPI = "https://ws.audioscrobbler.com/2.0/"
 
 type lastFMRecentTrack struct {
 	Track      string
@@ -47,19 +47,31 @@ func (lfm *LastFM) resolvedAPIKey() string {
 	return config.LastFMKey
 }
 
+func sanitizeLastFMError(err error, apiKey string) error {
+	if err == nil || apiKey == "" {
+		return err
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, apiKey) {
+		return err
+	}
+	return errors.New(strings.ReplaceAll(msg, apiKey, "[REDACTED]"))
+}
+
 func (lfm *LastFM) GetUser(username string) error {
+	apiKey := lfm.resolvedAPIKey()
 	response, err := utils.Request(lastFMAPI, utils.RequestParams{
 		Method: "GET",
 		Query: map[string]string{
 			"method":  "user.getinfo",
 			"user":    username,
-			"api_key": lfm.resolvedAPIKey(),
+			"api_key": apiKey,
 			"format":  "json",
 		},
 	})
 
 	if err != nil {
-		return fmt.Errorf("error requesting user info: %w", err)
+		return fmt.Errorf("error requesting user info: %w", sanitizeLastFMError(err, apiKey))
 	}
 	defer response.Body.Close()
 
@@ -498,7 +510,7 @@ func (lfm *LastFM) getTop(method, username, period string, limit int) ([]byte, e
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("error requesting top items: %w", err)
+		return nil, fmt.Errorf("error requesting top items: %w", sanitizeLastFMError(err, lfm.resolvedAPIKey()))
 	}
 	defer response.Body.Close()
 
@@ -579,7 +591,7 @@ func (lfm *LastFM) getWeekly(method, username string, from, to int64) ([]byte, e
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("error requesting weekly items: %w", err)
+		return nil, fmt.Errorf("error requesting weekly items: %w", sanitizeLastFMError(err, lfm.resolvedAPIKey()))
 	}
 	defer response.Body.Close()
 
