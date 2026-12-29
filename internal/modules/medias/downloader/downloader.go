@@ -4,6 +4,7 @@ package downloader
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"regexp"
 	"strconv"
@@ -701,14 +701,18 @@ func mergeSegments(segmentFiles []string) (*os.File, error) {
 		return nil, err
 	}
 
-	cmd := exec.Command("ffmpeg", "-y",
+	res, err := utils.RunFFmpeg(context.Background(), utils.DefaultFFmpegTimeout, nil,
+		"-y",
 		"-f", "concat",
 		"-safe", "0",
 		"-i", listFile.Name(),
 		"-c", "copy",
 		outputPath)
-	if err := cmd.Run(); err != nil {
+	if err != nil {
 		os.Remove(outputPath)
+		if res.Stderr != "" {
+			return nil, fmt.Errorf("%w: %s", err, res.Stderr)
+		}
 		return nil, err
 	}
 
@@ -884,7 +888,7 @@ func MergeAudioVideoFiles(videoPath, audioPath string) (*os.File, func(), error)
 	tempOutputName := tempOutput.Name()
 	_ = tempOutput.Close()
 
-	cmd := exec.Command("ffmpeg",
+	res, err := utils.RunFFmpeg(context.Background(), 2*time.Minute, nil,
 		"-i", videoPath,
 		"-i", audioPath,
 		"-c", "copy",
@@ -892,8 +896,11 @@ func MergeAudioVideoFiles(videoPath, audioPath string) (*os.File, func(), error)
 		"-y", tempOutputName,
 	)
 
-	if err = cmd.Run(); err != nil {
+	if err != nil {
 		os.Remove(tempOutputName)
+		if res.Stderr != "" {
+			return nil, nil, fmt.Errorf("%w: %s", err, res.Stderr)
+		}
 		return nil, nil, err
 	}
 

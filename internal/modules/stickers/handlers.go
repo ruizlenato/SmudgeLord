@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -1418,11 +1417,8 @@ func runVideoStickerFFmpeg(inputPath, outputPath, fps, bitrate, inputBSF string)
 		"-y", "-an", "-f", "webm", outputPath,
 	)
 
-	cmd := exec.Command("ffmpeg", args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	return strings.TrimSpace(stderr.String()), err
+	res, err := utils.RunFFmpeg(context.Background(), 60*time.Second, nil, args...)
+	return res.Stderr, err
 }
 
 func convertVideo(input []byte) ([]byte, error) {
