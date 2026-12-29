@@ -40,6 +40,7 @@ var (
 	//go:embed fonts/NimbusSans-Bold.ttf
 	nimbusSansBoldTTF []byte
 
+	collageFontMu      sync.Mutex
 	artistFace         font.Face
 	titleFace          font.Face
 	playsFace          font.Face
@@ -258,6 +259,9 @@ func drawTileLabel(dst *image.RGBA, item lastfmapi.TopCollageItem, tileSize int)
 	artist := trimLabel(item.Subtitle, 29)
 	title := trimLabel(item.Title, 31)
 	plays := fmt.Sprintf("%d", max(item.Playcount, 0))
+
+	collageFontMu.Lock()
+	defer collageFontMu.Unlock()
 
 	if artist != "" {
 		drawTextShadow(dst, artist, textPaddingX, tileSize-30, artistFace)

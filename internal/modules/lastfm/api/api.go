@@ -111,21 +111,22 @@ func (lfm *LastFM) GetRecentTrack(methodType, username string) (lastFMRecentTrac
 	if recentTracks == nil {
 		return lastFMRecentTrack{}, fmt.Errorf("lastFM error")
 	}
-	if recentTracks.RecentTracks == nil || len(*recentTracks.RecentTracks.Track) < 1 {
+	if recentTracks.RecentTracks == nil || recentTracks.RecentTracks.Track == nil || len(*recentTracks.RecentTracks.Track) < 1 {
 		return lastFMRecentTrack{}, fmt.Errorf("no recent tracks")
 	}
 
-	image = (*recentTracks.RecentTracks.Track)[0].Image[3].Text
-	artist = (*recentTracks.RecentTracks.Track)[0].Artist.Name
-	nowplaying = (*recentTracks.RecentTracks.Track)[0].Attr.Nowplaying != ""
-	trackloved = (*recentTracks.RecentTracks.Track)[0].Loved == "1"
+	firstTrack := (*recentTracks.RecentTracks.Track)[0]
+	image = bestImageURL(firstTrack.Image)
+	artist = firstTrack.Artist.Name
+	nowplaying = firstTrack.Attr.Nowplaying != ""
+	trackloved = firstTrack.Loved == "1"
 
 	switch methodType {
 	case "track":
-		track = (*recentTracks.RecentTracks.Track)[0].Name
+		track = firstTrack.Name
 		playcount = lfm.PlayCount(recentTracks, methodType)
 	case "album":
-		album = (*recentTracks.RecentTracks.Track)[0].Album.Text
+		album = firstTrack.Album.Text
 		playcount = lfm.PlayCount(recentTracks, methodType)
 	case "artist":
 		playcount = lfm.PlayCount(recentTracks, methodType)
@@ -135,17 +136,21 @@ func (lfm *LastFM) GetRecentTrack(methodType, username string) (lastFMRecentTrac
 }
 
 func (lfm *LastFM) PlayCount(recentTracks *recentTracks, method string) int {
-	username := *recentTracks.RecentTracks.Attr.User // Dereference the pointer to get the string value
-	artist := (*recentTracks.RecentTracks.Track)[0].Artist.Name
+	if recentTracks == nil || recentTracks.RecentTracks == nil || recentTracks.RecentTracks.Track == nil || len(*recentTracks.RecentTracks.Track) == 0 || recentTracks.RecentTracks.Attr.User == nil {
+		return 0
+	}
+	username := *recentTracks.RecentTracks.Attr.User
+	firstTrack := (*recentTracks.RecentTracks.Track)[0]
+	artist := firstTrack.Artist.Name
 	var methodValue string
 
 	switch method {
 	case "track":
-		methodValue = (*recentTracks.RecentTracks.Track)[0].Name
+		methodValue = firstTrack.Name
 	case "album":
-		methodValue = (*recentTracks.RecentTracks.Track)[0].Album.Text
+		methodValue = firstTrack.Album.Text
 	case "artist":
-		methodValue = (*recentTracks.RecentTracks.Track)[0].Artist.Name
+		methodValue = firstTrack.Artist.Name
 	}
 
 	response, err := utils.Request(lastFMAPI, utils.RequestParams{

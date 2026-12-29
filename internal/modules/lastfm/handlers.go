@@ -706,24 +706,24 @@ func lastfm(ctx *ext.Context, methodType string, i18n func(string, ...map[string
 		return getErrorMessage(err, i18n, ctx.EffectiveUser.Id), true
 	}
 
-	text := fmt.Sprintf("<a href='%s'>\u200c</a>", recentTracks.Image)
+	text := fmt.Sprintf("<a href='%s'>\u200c</a>", html.EscapeString(recentTracks.Image))
 	text += i18n("lastfm-playing", map[string]any{
 		"nowplaying":     fmt.Sprintf("%v", recentTracks.Nowplaying),
-		"lastFMUsername": lastFMUsername,
-		"firstName":      ctx.EffectiveUser.FirstName,
+		"lastFMUsername": html.EscapeString(lastFMUsername),
+		"firstName":      html.EscapeString(ctx.EffectiveUser.FirstName),
 		"playcount":      recentTracks.Playcount,
 	})
 
 	switch methodType {
 	case "track":
-		text += fmt.Sprintf("\n\n<b>%s</b> - %s", recentTracks.Artist, recentTracks.Track)
+		text += fmt.Sprintf("\n\n<b>%s</b> - %s", html.EscapeString(recentTracks.Artist), html.EscapeString(recentTracks.Track))
 		if recentTracks.Trackloved {
 			text += " ❤️"
 		}
 	case "album":
-		text += fmt.Sprintf("\n\n<b>%s</b> - %s", recentTracks.Artist, recentTracks.Album)
+		text += fmt.Sprintf("\n\n<b>%s</b> - %s", html.EscapeString(recentTracks.Artist), html.EscapeString(recentTracks.Album))
 	case "artist":
-		text += fmt.Sprintf("\n\n🎙<b>%s</b>", recentTracks.Artist)
+		text += fmt.Sprintf("\n\n🎙<b>%s</b>", html.EscapeString(recentTracks.Artist))
 	}
 
 	return text, false
