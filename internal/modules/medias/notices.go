@@ -104,9 +104,11 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 				html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("donation-button"), "success", "url", "url", fmt.Sprintf("https://t.me/%s?start=donate", b.User.Username)))
 			}
 
-			_ = telegram.SendEphemeralRich(context.Background(), b, target, telegram.PrivateOnly, gotgbot.InputRichMessage{Html: html}, &gotgbot.SendRichMessageOpts{
+			if err := telegram.SendEphemeralRich(context.Background(), b, target, telegram.PrivateOnly, gotgbot.InputRichMessage{Html: html}, &gotgbot.SendRichMessageOpts{
 				ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
-			})
+			}); err != nil {
+				telegram.SendPrivateStartHint(context.Background(), b, target, i18n)
+			}
 			return
 		}
 		if postInfo.Unavailable {

@@ -132,8 +132,11 @@ func referralHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	if ctx.EffectiveMessage == nil || ctx.EffectiveUser == nil {
 		return nil
 	}
-	if err := sendPanel(b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), localization.Get(ctx)); err != nil {
+	target := telegram.EphemeralTargetForMessage(ctx.EffectiveMessage)
+	i18n := localization.Get(ctx)
+	if err := sendPanel(b, target, i18n); err != nil {
 		slog.Error("Couldn't send referral panel", "ChatID", ctx.EffectiveMessage.Chat.Id)
+		telegram.SendPrivateStartHint(context.Background(), b, target, i18n)
 	}
 	return nil
 }

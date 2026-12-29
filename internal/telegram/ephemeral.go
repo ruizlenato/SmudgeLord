@@ -40,6 +40,20 @@ func EphemeralTargetForMessage(msg *gotgbot.Message) EphemeralTarget {
 	return target
 }
 
+func SendPrivateStartHint(ctx context.Context, b *gotgbot.Bot, target EphemeralTarget, i18n func(string, ...map[string]any) string) {
+	if !IsGroupLikeChat(target.Chat.Type) || target.Chat.Id >= 0 || target.RecipientUserID <= 0 {
+		return
+	}
+	opts := &gotgbot.SendMessageOpts{}
+	if b.User.Username != "" {
+		opts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{
+			Text: i18n("start-button"),
+			Url:  "https://t.me/" + b.User.Username,
+		}}}}
+	}
+	_, _ = b.SendMessageWithContext(ctx, target.Chat.Id, i18n("private-start-retry"), opts)
+}
+
 func SendEphemeralText(ctx context.Context, b *gotgbot.Bot, target EphemeralTarget, delivery EphemeralDelivery, text string, opts *gotgbot.SendMessageOpts) error {
 	var options gotgbot.SendMessageOpts
 	if opts != nil {

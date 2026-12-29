@@ -157,12 +157,6 @@ func kangPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		answerKangErrorCallback(b, ctx.CallbackQuery.Id, ctx.CallbackQuery.From.Id, i18n, "Couldn't find selected sticker pack", nil)
 		return nil
 	}
-	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
-		Text:      i18n("stealing-sticker"),
-		ChatId:    chat.Id,
-		MessageId: ctx.CallbackQuery.Message.GetMessageId(),
-		ParseMode: gotgbot.ParseModeHTML,
-	})
 	from := ctx.CallbackQuery.From
 	return processKangIntoPack(b, i18n, kangTarget{
 		UserID:        from.Id,

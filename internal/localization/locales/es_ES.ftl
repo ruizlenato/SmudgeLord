@@ -7,6 +7,7 @@ language-menu =
 language-changed = El idioma se ha cambiado correctamente.
 measurement-unit = m
 start-button = Iniciar chat.
+private-start-retry = Abre un chat privado con el bot, desbloquéalo si hace falta y envía /start. Luego vuelve a intentarlo.
 start-message =
     Hola, <b>{ $userFirstName }</b> — Soy <b>{ $botName }</b>, un bot con algunos comandos útiles y divertidos para ti.
 

@@ -86,7 +86,7 @@ func sendPrivateStartRequiredMessage(b *gotgbot.Bot, target telegram.EphemeralTa
 }
 
 func privateStartRequiredAlert(i18n func(string, ...map[string]any) string) *gotgbot.AnswerCallbackQueryOpts {
-	return &gotgbot.AnswerCallbackQueryOpts{Text: telegram.StripTags(i18n("sticker-private-start-required")), ShowAlert: true}
+	return &gotgbot.AnswerCallbackQueryOpts{Text: i18n("private-start-retry"), ShowAlert: true}
 }
 
 func handleConversationError(b *gotgbot.Bot, ctx *ext.Context, err error, i18n func(string, ...map[string]any) string, lastPromptID int64, deletePrompt bool) error {
