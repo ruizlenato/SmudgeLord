@@ -3,7 +3,6 @@ package medias
 import (
 	"context"
 	"fmt"
-	"unicode/utf8"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -12,7 +11,6 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 func mediasInlineQuery(b *gotgbot.Bot, ctx *ext.Context) error {
@@ -74,18 +72,7 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 		})
 		return nil
 	}
-	captionMultiple := ""
-	if len(postInfo.Medias) > 1 {
-		captionMultiple = "\n\n" + i18n("media-multiple-items", map[string]any{"count": len(postInfo.Medias)})
-	}
-	postInfo.Caption = utils.SanitizeTelegramHTML(postInfo.Caption)
-	available := maxSizeCaption - utf8.RuneCountInString(captionMultiple)
-	if utf8.RuneCountInString(postInfo.Caption) > available {
-		if truncate := available - 3; truncate > 0 {
-			postInfo.Caption = string([]rune(postInfo.Caption)[:truncate]) + "..."
-		}
-	}
-	postInfo.Caption += captionMultiple
+	postInfo.Caption = inlineCaption(postInfo.Caption, len(postInfo.Medias), i18n)
 
 	uploaded, err := uploadMediaToLogChannel(context.Background(), b, postInfo.Medias[0], postInfo.InvertMedia)
 	if err != nil {
@@ -129,6 +116,14 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 		sendInlineError(ctx, b, inlineResult.InlineMessageId, i18n, errorID)
 	}
 	return nil
+}
+
+func inlineCaption(caption string, mediaCount int, i18n func(string, ...map[string]any) string) string {
+	suffix := ""
+	if mediaCount > 1 {
+		suffix = "\n\n" + i18n("media-multiple-items", map[string]any{"count": mediaCount})
+	}
+	return downloader.TruncateHTMLCaption(caption, suffix)
 }
 
 func uploadMediaToLogChannel(ctx context.Context, b *gotgbot.Bot, media gotgbot.InputMedia, invert bool) (*gotgbot.Message, error) {

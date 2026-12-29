@@ -11,7 +11,6 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 func rewindInputFile(file gotgbot.InputFileOrString) bool {
@@ -135,7 +134,6 @@ func prepareCaption(postInfo *downloader.PostInfo, url string, i18n func(string,
 		return false
 	}
 
-	postInfo.Caption = utils.SanitizeTelegramHTML(postInfo.Caption)
 	postInfo.Caption = downloader.TruncateUTF8Caption(postInfo.Caption,
 		url, i18n("open-link", map[string]any{"service": postInfo.Service}), len(postInfo.Medias),
 	)
