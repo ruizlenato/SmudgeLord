@@ -20,6 +20,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/images"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -152,19 +153,20 @@ func getStickerHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	file, err := b.GetFile(replySticker.FileId, nil)
-	if err != nil || file.FilePath == "" {
-		sendKangErrorMessage(b, msg.Chat.Id, msg.MessageId, msg.From.Id, localization.Get(ctx), "Couldn't get file", err)
+	target := telegram.EphemeralTargetForMessage(msg)
+	if err != nil || file == nil || file.FilePath == "" {
+		sendKangErrorMessage(b, target, msg.MessageId, localization.Get(ctx), "Couldn't get file", err)
 		return nil
 	}
 	resp, err := stickerHTTPClient.Get(b.BotClient.FileURL(b.Token, file.FilePath, nil))
 	if err != nil {
-		sendKangErrorMessage(b, msg.Chat.Id, msg.MessageId, msg.From.Id, localization.Get(ctx), "Couldn't download file", err)
+		sendKangErrorMessage(b, target, msg.MessageId, localization.Get(ctx), "Couldn't download file", err)
 		return nil
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		sendKangErrorMessage(b, msg.Chat.Id, msg.MessageId, msg.From.Id, localization.Get(ctx), "Couldn't read body", err)
+		sendKangErrorMessage(b, target, msg.MessageId, localization.Get(ctx), "Couldn't read body", err)
 		return nil
 	}
 	filename := filepath.Base(file.FilePath)

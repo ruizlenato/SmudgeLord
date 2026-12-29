@@ -54,6 +54,10 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 			target := telegram.EphemeralTargetForMessage(ctx.EffectiveMessage)
 			requestedUserID := target.RecipientUserID
 			canOfferButtons := postInfo.ID != "" && requestedUserID != 0
+			var callbackReplyID int64
+			if telegram.IsPrivateChat(&target.Chat) {
+				callbackReplyID = ctx.EffectiveMessage.MessageId
+			}
 
 			bigSectionShown := false
 			if canOfferButtons && postInfo.FileTooLargeSize > 0 && postInfo.FileTooLargeSize <= downloader.MaxBigVideoSize {
@@ -67,7 +71,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 						"weekly":       status.WeeklyRemaining,
 						"weekly-quota": referral.BigVideoWeeklyQuota,
 					}))
-					callbackData := fmt.Sprintf("_bvid|%s|%d|%d", postInfo.ID, ctx.EffectiveMessage.MessageId, requestedUserID)
+					callbackData := fmt.Sprintf("_bvid|%s|%d|%d", postInfo.ID, callbackReplyID, requestedUserID)
 					html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("full-quality-download-button",
 						map[string]any{"size": utils.FormatBytes(postInfo.FileTooLargeSize)}), "primary", "callback_data", "data", callbackData))
 				case status.Unlocked():
@@ -91,7 +95,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 				html += "\n<hr/>\n" + telegram.RichHTML(i18n("video-too-large-alternative",
 					map[string]any{"size": utils.FormatBytes(postInfo.FileTooLargeAlternativeSize)}))
 				if canOfferButtons {
-					callbackData := fmt.Sprintf("_qvid|%s|%d|%d", postInfo.ID, ctx.EffectiveMessage.MessageId, requestedUserID)
+					callbackData := fmt.Sprintf("_qvid|%s|%d|%d", postInfo.ID, callbackReplyID, requestedUserID)
 					html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("download-small-variant-button"), "primary", "callback_data", "data", callbackData))
 				}
 			}
@@ -100,7 +104,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 				html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("donation-button"), "success", "url", "url", fmt.Sprintf("https://t.me/%s?start=donate", b.User.Username)))
 			}
 
-			_ = telegram.SendEphemeralRich(context.Background(), b, target, telegram.EphemeralOnly, gotgbot.InputRichMessage{Html: html}, &gotgbot.SendRichMessageOpts{
+			_ = telegram.SendEphemeralRich(context.Background(), b, target, telegram.PrivateOnly, gotgbot.InputRichMessage{Html: html}, &gotgbot.SendRichMessageOpts{
 				ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 			})
 			return

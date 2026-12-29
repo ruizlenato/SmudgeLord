@@ -24,6 +24,7 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 		return nil
 	}
 	i18n := localization.Get(ctx)
+	target := telegram.EphemeralTargetForMessage(ctx.EffectiveMessage)
 	if ctx.EffectiveMessage.ReplyToMessage == nil {
 		_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("kang-no-reply-provided"), &gotgbot.SendMessageOpts{
 			ParseMode:       gotgbot.ParseModeHTML,
@@ -42,13 +43,13 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	}
 
 	if _, err := syncUserPacks(b, ctx.EffectiveUser.Id); err != nil {
-		sendKangErrorMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, ctx.EffectiveUser.Id, i18n, "Couldn't sync sticker packs", err)
+		sendKangErrorMessage(b, target, ctx.EffectiveMessage.MessageId, i18n, "Couldn't sync sticker packs", err)
 		return nil
 	}
 
 	count, err := getUserPacksCount(ctx.EffectiveUser.Id)
 	if err != nil {
-		sendKangErrorMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, ctx.EffectiveUser.Id, i18n, "Couldn't get user packs count", err)
+		sendKangErrorMessage(b, target, ctx.EffectiveMessage.MessageId, i18n, "Couldn't get user packs count", err)
 		return nil
 	}
 	if count >= maxPacks {
@@ -147,7 +148,7 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 			_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("sticker-max-packs-reached", map[string]any{"maxPacks": maxPacks}), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 			return nil
 		}
-		sendKangErrorMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, ctx.EffectiveUser.Id, i18n, "Couldn't generate sticker set name", err)
+		sendKangErrorMessage(b, target, ctx.EffectiveMessage.MessageId, i18n, "Couldn't generate sticker set name", err)
 		return nil
 	}
 
@@ -158,10 +159,10 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	if err != nil {
 		if isPrivateStartRequiredError(err) {
 			_, _ = b.DeleteMessage(chatID, emojiPrompt.MessageId, nil)
-			sendPrivateStartRequiredMessage(b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), ctx.EffectiveMessage.MessageId, i18n)
+			sendPrivateStartRequiredMessage(b, target, ctx.EffectiveMessage.MessageId, i18n)
 			return nil
 		}
-		sendKangErrorMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, ctx.EffectiveUser.Id, i18n, "Couldn't upload sticker file", err)
+		sendKangErrorMessage(b, target, ctx.EffectiveMessage.MessageId, i18n, "Couldn't upload sticker file", err)
 		return nil
 	}
 
@@ -176,10 +177,10 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 		}
 		if isPrivateStartRequiredError(err) {
 			_, _ = b.DeleteMessage(chatID, emojiPrompt.MessageId, nil)
-			sendPrivateStartRequiredMessage(b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), ctx.EffectiveMessage.MessageId, i18n)
+			sendPrivateStartRequiredMessage(b, target, ctx.EffectiveMessage.MessageId, i18n)
 			return nil
 		}
-		sendKangErrorMessage(b, ctx.EffectiveMessage.Chat.Id, ctx.EffectiveMessage.MessageId, ctx.EffectiveUser.Id, i18n, "Couldn't create sticker set", err)
+		sendKangErrorMessage(b, target, ctx.EffectiveMessage.MessageId, i18n, "Couldn't create sticker set", err)
 		return nil
 	}
 

@@ -10,10 +10,10 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
-type EphemeralFallback uint8
+type EphemeralDelivery uint8
 
 const (
-	EphemeralOnly EphemeralFallback = iota
+	PrivateOnly EphemeralDelivery = iota
 	PublicFallbackForNonPersonalContent
 )
 
@@ -40,35 +40,52 @@ func EphemeralTargetForMessage(msg *gotgbot.Message) EphemeralTarget {
 	return target
 }
 
-func SendEphemeralText(ctx context.Context, b *gotgbot.Bot, target EphemeralTarget, fallback EphemeralFallback, text string, opts *gotgbot.SendMessageOpts) error {
+func SendEphemeralText(ctx context.Context, b *gotgbot.Bot, target EphemeralTarget, delivery EphemeralDelivery, text string, opts *gotgbot.SendMessageOpts) error {
 	var options gotgbot.SendMessageOpts
 	if opts != nil {
 		options = *opts
 	}
-	return sendEphemeral(ctx, target, fallback, options.RequestOpts, func(params *gotgbot.EphemeralMessageParameters) error {
+	return sendEphemeral(ctx, target, delivery, options.RequestOpts, func(chatID int64, params *gotgbot.EphemeralMessageParameters) error {
 		attempt := options
 		attempt.EphemeralMessageParameters = params
-		_, err := b.SendMessageWithContext(ctx, target.Chat.Id, text, &attempt)
+		if chatID != target.Chat.Id {
+			attempt.ReplyParameters = nil
+			attempt.MessageThreadId = 0
+			attempt.DirectMessagesTopicId = 0
+			attempt.BusinessConnectionId = ""
+			attempt.SuggestedPostParameters = nil
+		}
+		_, err := b.SendMessageWithContext(ctx, chatID, text, &attempt)
 		return err
 	})
 }
 
-func SendEphemeralRich(ctx context.Context, b *gotgbot.Bot, target EphemeralTarget, fallback EphemeralFallback, message gotgbot.InputRichMessage, opts *gotgbot.SendRichMessageOpts) error {
+func SendEphemeralRich(ctx context.Context, b *gotgbot.Bot, target EphemeralTarget, delivery EphemeralDelivery, message gotgbot.InputRichMessage, opts *gotgbot.SendRichMessageOpts) error {
 	var options gotgbot.SendRichMessageOpts
 	if opts != nil {
 		options = *opts
 	}
-	return sendEphemeral(ctx, target, fallback, options.RequestOpts, func(params *gotgbot.EphemeralMessageParameters) error {
+	return sendEphemeral(ctx, target, delivery, options.RequestOpts, func(chatID int64, params *gotgbot.EphemeralMessageParameters) error {
 		attempt := options
 		attempt.EphemeralMessageParameters = params
-		_, err := b.SendRichMessageWithContext(ctx, target.Chat.Id, message, &attempt)
+		if chatID != target.Chat.Id {
+			attempt.ReplyParameters = nil
+			attempt.MessageThreadId = 0
+			attempt.DirectMessagesTopicId = 0
+			attempt.BusinessConnectionId = ""
+			attempt.SuggestedPostParameters = nil
+		}
+		_, err := b.SendRichMessageWithContext(ctx, chatID, message, &attempt)
 		return err
 	})
 }
 
-func sendEphemeral(ctx context.Context, target EphemeralTarget, fallback EphemeralFallback, opts *gotgbot.RequestOpts, send func(*gotgbot.EphemeralMessageParameters) error) error {
+func sendEphemeral(ctx context.Context, target EphemeralTarget, delivery EphemeralDelivery, opts *gotgbot.RequestOpts, send func(int64, *gotgbot.EphemeralMessageParameters) error) error {
 	if opts != nil {
-		for _, key := range []string{"chat_id", "ephemeral_message_parameters", "receiver_user_id", "callback_query_id", "replace_callback_query_message"} {
+		for _, key := range []string{
+			"chat_id", "ephemeral_message_parameters", "receiver_user_id", "callback_query_id", "replace_callback_query_message",
+			"reply_parameters", "message_thread_id", "direct_messages_topic_id", "business_connection_id", "suggested_post_parameters",
+		} {
 			if _, exists := opts.OverrideParams[key]; exists {
 				return errEphemeralRoutingOverride
 			}
@@ -82,7 +99,7 @@ func sendEphemeral(ctx context.Context, target EphemeralTarget, fallback Ephemer
 		if target.RecipientUserID != 0 && target.RecipientUserID != target.Chat.Id {
 			return ErrInvalidEphemeralChat
 		}
-		return send(nil)
+		return send(target.Chat.Id, nil)
 	case IsGroupLikeChat(target.Chat.Type) && target.Chat.Id < 0:
 		if target.RecipientUserID <= 0 {
 			return ErrMissingEphemeralRecipient
@@ -90,14 +107,17 @@ func sendEphemeral(ctx context.Context, target EphemeralTarget, fallback Ephemer
 	default:
 		return ErrInvalidEphemeralChat
 	}
-	err := send(&gotgbot.EphemeralMessageParameters{
+	if delivery != PublicFallbackForNonPersonalContent {
+		return send(target.RecipientUserID, nil)
+	}
+	err := send(target.Chat.Id, &gotgbot.EphemeralMessageParameters{
 		ReceiverUserId:  target.RecipientUserID,
 		CallbackQueryId: target.CallbackQueryID,
 	})
-	if fallback != PublicFallbackForNonPersonalContent || ctx.Err() != nil || !isEphemeralIncompatibility(err) {
+	if ctx.Err() != nil || !isEphemeralIncompatibility(err) {
 		return err
 	}
-	return send(nil)
+	return send(target.Chat.Id, nil)
 }
 
 func isEphemeralIncompatibility(err error) bool {

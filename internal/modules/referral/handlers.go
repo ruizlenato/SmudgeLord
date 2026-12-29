@@ -133,7 +133,7 @@ func referralHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	if err := sendPanel(b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), localization.Get(ctx)); err != nil {
-		slog.Error("Couldn't send referral panel", "ChatID", ctx.EffectiveMessage.Chat.Id, "Error", err.Error())
+		slog.Error("Couldn't send referral panel", "ChatID", ctx.EffectiveMessage.Chat.Id)
 	}
 	return nil
 }
@@ -149,14 +149,6 @@ func referralPanelCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		Chat:            gotgbot.Chat{Id: userID, Type: gotgbot.ChatTypePrivate},
 		RecipientUserID: userID,
 	}
-	if ctx.CallbackQuery.Message != nil {
-		chat := ctx.CallbackQuery.Message.GetChat()
-		if telegram.IsGroupLikeChat(chat.Type) {
-			target.Chat = chat
-			target.CallbackQueryID = ctx.CallbackQuery.Id
-		}
-	}
-
 	if err := sendPanel(b, target, i18n); err != nil {
 		_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
 			Text: i18n("referral-panel-failed"), ShowAlert: true,
@@ -206,5 +198,5 @@ func sendPanel(b *gotgbot.Bot, target telegram.EphemeralTarget, i18n func(string
 		telegram.RichMessageButton(i18n("referral-share-button"), "primary", "url", "url", "https://t.me/share/url?url="+url.QueryEscape(link)),
 	)
 
-	return telegram.SendEphemeralRich(context.Background(), b, target, telegram.EphemeralOnly, gotgbot.InputRichMessage{Html: body}, nil)
+	return telegram.SendEphemeralRich(context.Background(), b, target, telegram.PrivateOnly, gotgbot.InputRichMessage{Html: body}, nil)
 }

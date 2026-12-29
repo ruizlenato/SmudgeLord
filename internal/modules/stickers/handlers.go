@@ -41,10 +41,10 @@ func kangErrorMessage(i18n func(string, ...map[string]any) string, userID int64)
 	return telegram.BuildErrorReportMessage(i18n, "kang-error-summary", errorID), errorID
 }
 
-func sendKangErrorMessage(b *gotgbot.Bot, chatID int64, replyTo int64, userID int64, i18n func(string, ...map[string]any) string, logMsg string, err error) {
-	text, errorID := kangErrorMessage(i18n, userID)
+func sendKangErrorMessage(b *gotgbot.Bot, target telegram.EphemeralTarget, replyTo int64, i18n func(string, ...map[string]any) string, logMsg string, err error) {
+	text, errorID := kangErrorMessage(i18n, target.RecipientUserID)
 	if logMsg != "" {
-		telegram.LogErrorWithID(logMsg, errorID, err, "userID", userID, "chatID", chatID)
+		telegram.LogErrorWithID(logMsg, errorID, err, "userID", target.RecipientUserID, "chatID", target.Chat.Id)
 	}
 
 	opts := &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML}
@@ -52,7 +52,7 @@ func sendKangErrorMessage(b *gotgbot.Bot, chatID int64, replyTo int64, userID in
 	if replyTo > 0 {
 		opts.ReplyParameters = &gotgbot.ReplyParameters{MessageId: replyTo}
 	}
-	_, _ = b.SendMessage(chatID, text, opts)
+	_ = telegram.SendEphemeralText(context.Background(), b, target, telegram.PrivateOnly, text, opts)
 }
 
 func answerKangErrorCallback(b *gotgbot.Bot, callbackID string, userID int64, i18n func(string, ...map[string]any) string, logMsg string, err error) {
@@ -82,7 +82,11 @@ func sendPrivateStartRequiredMessage(b *gotgbot.Bot, target telegram.EphemeralTa
 			Text: i18n("sticker-private-start-button"), Url: fmt.Sprintf("https://t.me/%s?start=stickers", b.User.Username),
 		}}}}
 	}
-	_ = telegram.SendEphemeralText(context.Background(), b, target, telegram.EphemeralOnly, i18n("sticker-private-start-required"), opts)
+	_ = telegram.SendEphemeralText(context.Background(), b, target, telegram.PrivateOnly, i18n("sticker-private-start-required"), opts)
+}
+
+func privateStartRequiredAlert(i18n func(string, ...map[string]any) string) *gotgbot.AnswerCallbackQueryOpts {
+	return &gotgbot.AnswerCallbackQueryOpts{Text: telegram.StripTags(i18n("sticker-private-start-required")), ShowAlert: true}
 }
 
 func handleConversationError(b *gotgbot.Bot, ctx *ext.Context, err error, i18n func(string, ...map[string]any) string, lastPromptID int64, deletePrompt bool) error {
