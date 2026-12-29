@@ -18,19 +18,26 @@ const (
 	fallbackSweepEvery        = 1 * time.Minute
 	fallbackFullSweepCooldown = 5 * time.Second
 
-	unhealthyCooldown = 5 * time.Second
-	redisOpTimeout    = 2 * time.Second
+	unhealthyCooldown    = 5 * time.Second
+	unhealthyLogInterval = 30 * time.Second
+	redisOpTimeout       = 2 * time.Second
 )
 
 var (
-	rdbMu sync.RWMutex
-	rdb   *redis.Client
+	rdbMu         sync.RWMutex
+	rdb           *redis.Client
+	redisAddr     string
+	redisPassword string
+	redisDB       int
+	reconnectMu   sync.Mutex
 )
 
 var (
-	clientInitialized  atomic.Bool
-	redisHealthy       atomic.Bool
-	unhealthyUntilNano atomic.Int64
+	redisConfigured      atomic.Bool
+	clientInitialized    atomic.Bool
+	redisHealthy         atomic.Bool
+	unhealthyUntilNano   atomic.Int64
+	lastUnhealthyLogNano atomic.Int64
 )
 
 type fallbackEntry struct {
@@ -193,6 +200,13 @@ func currentRedisClient() *redis.Client {
 }
 
 func RedisClient(addr string, password string, db int) error {
+	rdbMu.Lock()
+	redisAddr = addr
+	redisPassword = password
+	redisDB = db
+	rdbMu.Unlock()
+	redisConfigured.Store(true)
+
 	client := redis.NewClient(&redis.Options{
 		Addr:     addr,
 		Password: password,
@@ -205,7 +219,7 @@ func RedisClient(addr string, password string, db int) error {
 	if _, err := client.Ping(ctx).Result(); err != nil {
 		_ = client.Close()
 		clientInitialized.Store(false)
-		redisHealthy.Store(false)
+		markRedisUnhealthy()
 		return err
 	}
 
@@ -227,6 +241,7 @@ func Close() error {
 		close(janitorStop)
 	})
 
+	redisConfigured.Store(false)
 	clientInitialized.Store(false)
 	redisHealthy.Store(false)
 
@@ -251,8 +266,64 @@ func redisReady() bool {
 	return time.Now().UnixNano() > unhealthyUntilNano.Load()
 }
 
+func ensureRedisClient() *redis.Client {
+	client := currentRedisClient()
+	if client != nil && redisReady() {
+		return client
+	}
+	if !redisConfigured.Load() || time.Now().UnixNano() <= unhealthyUntilNano.Load() {
+		return nil
+	}
+
+	reconnectMu.Lock()
+	defer reconnectMu.Unlock()
+
+	client = currentRedisClient()
+	if client != nil && redisReady() {
+		return client
+	}
+	if !redisConfigured.Load() || time.Now().UnixNano() <= unhealthyUntilNano.Load() {
+		return nil
+	}
+
+	rdbMu.RLock()
+	addr, password, db := redisAddr, redisPassword, redisDB
+	rdbMu.RUnlock()
+
+	if client == nil {
+		client = redis.NewClient(&redis.Options{
+			Addr:     addr,
+			Password: password,
+			DB:       db,
+		})
+	}
+
+	ctx, cancel := redisContext()
+	defer cancel()
+
+	if _, err := client.Ping(ctx).Result(); err != nil {
+		markRedisUnhealthy()
+		if currentRedisClient() == nil {
+			_ = client.Close()
+		}
+		return nil
+	}
+
+	rdbMu.Lock()
+	if rdb == nil {
+		rdb = client
+	}
+	rdbMu.Unlock()
+
+	clientInitialized.Store(true)
+	markRedisHealthy()
+	return client
+}
+
 func markRedisHealthy() {
-	redisHealthy.Store(true)
+	if !redisHealthy.Swap(true) {
+		slog.Info("Redis cache connection recovered")
+	}
 }
 
 func markRedisUnhealthy() {
@@ -260,11 +331,22 @@ func markRedisUnhealthy() {
 	unhealthyUntilNano.Store(time.Now().Add(unhealthyCooldown).UnixNano())
 }
 
+func logCacheUnhealthy(message string) {
+	now := time.Now().UnixNano()
+	last := lastUnhealthyLogNano.Load()
+	if now-last < int64(unhealthyLogInterval) {
+		return
+	}
+	if lastUnhealthyLogNano.CompareAndSwap(last, now) {
+		slog.Info(message)
+	}
+}
+
 func setCacheValue(key string, value any, expiration time.Duration, opName string) error {
-	client := currentRedisClient()
-	if client == nil || !redisReady() {
+	client := ensureRedisClient()
+	if client == nil {
 		setFallback(key, value, expiration)
-		slog.Info("cache client is not healthy, skipping " + opName)
+		logCacheUnhealthy("cache client is not healthy, using in-memory fallback for " + opName)
 		return nil
 	}
 
@@ -285,8 +367,8 @@ func setCacheValue(key string, value any, expiration time.Duration, opName strin
 
 func getCacheValue[T any](key string, fromRedis func(*redis.StringCmd) (T, error), fromFallback func(string) (T, bool)) (T, error) {
 	var zero T
-	client := currentRedisClient()
-	if client != nil && redisReady() {
+	client := ensureRedisClient()
+	if client != nil {
 		ctx, cancel := redisContext()
 		defer cancel()
 
@@ -297,6 +379,9 @@ func getCacheValue[T any](key string, fromRedis func(*redis.StringCmd) (T, error
 				return zero, nil
 			}
 			markRedisUnhealthy()
+			if fallbackVal, ok := fromFallback(key); ok {
+				return fallbackVal, nil
+			}
 			return zero, err
 		}
 
@@ -305,7 +390,7 @@ func getCacheValue[T any](key string, fromRedis func(*redis.StringCmd) (T, error
 		return val, nil
 	}
 
-	slog.Info("cache client is not healthy, trying in-memory fallback")
+	logCacheUnhealthy("cache client is not healthy, using in-memory fallback")
 
 	if val, ok := fromFallback(key); ok {
 		return val, nil
@@ -333,9 +418,9 @@ func GetCacheBytes(key string) ([]byte, error) {
 func DeleteCache(key string) error {
 	deleteFallback(key)
 
-	client := currentRedisClient()
-	if client == nil || !redisReady() {
-		slog.Info("cache client is not healthy, skipping DeleteCache")
+	client := ensureRedisClient()
+	if client == nil {
+		logCacheUnhealthy("cache client is not healthy, skipping DeleteCache")
 		return nil
 	}
 
