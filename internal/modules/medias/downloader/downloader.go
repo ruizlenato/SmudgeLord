@@ -727,20 +727,45 @@ type MediaResult struct {
 	Err     error
 }
 
+const (
+	maxConcurrentMediaPerPost = 4
+	maxConcurrentMediaGlobal  = 12
+)
+
+var globalMediaDownloadSem = make(chan struct{}, maxConcurrentMediaGlobal)
+
 func DownloadAllMedia[T any](items []T, download func(index int, item T) (gotgbot.InputMedia, func(), error)) []MediaResult {
-	results := make(chan MediaResult, len(items))
+	return downloadAllMediaWithLimits(items, maxConcurrentMediaPerPost, globalMediaDownloadSem, download)
+}
+
+func downloadAllMediaWithLimits[T any](items []T, perPostLimit int, globalSem chan struct{}, download func(index int, item T) (gotgbot.InputMedia, func(), error)) []MediaResult {
+	if len(items) == 0 {
+		return make([]MediaResult, 0)
+	}
+	if perPostLimit <= 0 {
+		perPostLimit = 1
+	}
+
+	perPostSem := make(chan struct{}, min(perPostLimit, len(items)))
+	ordered := make([]MediaResult, len(items))
+	var wg sync.WaitGroup
+
 	for i, item := range items {
+		perPostSem <- struct{}{}
+		wg.Add(1)
 		go func(index int, it T) {
+			defer wg.Done()
+			defer func() { <-perPostSem }()
+			if globalSem != nil {
+				globalSem <- struct{}{}
+				defer func() { <-globalSem }()
+			}
 			media, cleanup, err := download(index, it)
-			results <- MediaResult{Index: index, Media: media, Cleanup: cleanup, Err: err}
+			ordered[index] = MediaResult{Index: index, Media: media, Cleanup: cleanup, Err: err}
 		}(i, item)
 	}
 
-	ordered := make([]MediaResult, len(items))
-	for range items {
-		result := <-results
-		ordered[result.Index] = result
-	}
+	wg.Wait()
 	return ordered
 }
 
