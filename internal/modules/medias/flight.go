@@ -91,82 +91,20 @@ func acquireSharedDelivery(ctx context.Context, key string, load func() download
 	return post, f, release, nil
 }
 
-type deliveredMedia struct {
-	kind string
-	id   string
-}
-
-func bestPhotoID(photos []gotgbot.PhotoSize) string {
-	var best gotgbot.PhotoSize
-	for _, photo := range photos {
-		if photo.FileId != "" && (best.FileId == "" || photo.Width*photo.Height > best.Width*best.Height) {
-			best = photo
-		}
-	}
-	return best.FileId
-}
-
-func richDeliveredMedia(blocks gotgbot.RichBlockArray, media *[]deliveredMedia) {
-	for _, block := range blocks {
-		switch b := block.(type) {
-		case gotgbot.RichBlockPhoto:
-			*media = append(*media, deliveredMedia{gotgbot.InputMediaTypePhoto, bestPhotoID(b.Photo)})
-		case gotgbot.RichBlockVideo:
-			*media = append(*media, deliveredMedia{gotgbot.InputMediaTypeVideo, b.Video.FileId})
-		case gotgbot.RichBlockSlideshow:
-			richDeliveredMedia(b.Blocks, media)
-		case gotgbot.RichBlockCollage:
-			richDeliveredMedia(b.Blocks, media)
-		case gotgbot.RichBlockBlockQuotation:
-			richDeliveredMedia(b.Blocks, media)
-		case gotgbot.RichBlockDetails:
-			richDeliveredMedia(b.Blocks, media)
-		}
-	}
-}
-
-func (f *downloadFlight) publishDelivery(post downloader.PostInfo, sent []gotgbot.Message, article bool) bool {
-	var delivered []deliveredMedia
-	want := post.Medias
-	if article {
-		if sent[0].RichMessage == nil {
-			return false
-		}
-		richDeliveredMedia(sent[0].RichMessage.Blocks, &delivered)
-		want = make([]gotgbot.InputMedia, len(post.Article.Media))
-		for i, item := range post.Article.Media {
-			want[i] = item.Media
-		}
-	} else {
-		for _, msg := range sent {
-			switch {
-			case len(msg.Photo) > 0:
-				delivered = append(delivered, deliveredMedia{gotgbot.InputMediaTypePhoto, bestPhotoID(msg.Photo)})
-			case msg.Video != nil:
-				delivered = append(delivered, deliveredMedia{gotgbot.InputMediaTypeVideo, msg.Video.FileId})
-			default:
-				return false
-			}
-		}
-	}
-	if len(delivered) == 0 || len(delivered) != len(want) {
-		return false
-	}
-	ids := make([]string, len(want))
-	for i, item := range delivered {
-		if item.id == "" || want[i].GetType() != item.kind {
-			return false
-		}
-		ids[i] = item.id
+func (f *downloadFlight) publishDelivery(post downloader.PostInfo, sent []gotgbot.Message, article bool) (downloader.DeliveredMedia, bool) {
+	delivered, ok := downloader.ExtractDeliveredMedia(sent, post)
+	if !ok || delivered.IsArticle() != article {
+		return downloader.DeliveredMedia{}, false
 	}
 	if f != nil {
+		ids := delivered.FileIDs()
 		if article {
 			f.articleIDs.CompareAndSwap(nil, &ids)
 		} else {
 			f.batchIDs.CompareAndSwap(nil, &ids)
 		}
 	}
-	return true
+	return delivered, true
 }
 
 func mediaWithFileID(media gotgbot.InputMedia, id string) gotgbot.InputMedia {

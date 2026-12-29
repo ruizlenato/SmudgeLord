@@ -17,59 +17,181 @@ import (
 
 var ErrNoCacheableMedia = errors.New("no cacheable media in sent messages")
 
-func SetMediaCache(messages []gotgbot.Message, postInfo PostInfo) error {
-	if postInfo.Incomplete || len(messages) == 0 {
-		return ErrNoCacheableMedia
+type DeliveredMedia struct {
+	files       []deliveredFile
+	article     bool
+	invertMedia bool
+}
+
+type deliveredFile struct {
+	kind string
+	id   string
+}
+
+func (delivery DeliveredMedia) IsArticle() bool {
+	return delivery.article
+}
+
+func (delivery DeliveredMedia) FileIDs() []string {
+	ids := make([]string, len(delivery.files))
+	for i, file := range delivery.files {
+		ids[i] = file.id
+	}
+	return ids
+}
+
+func ExtractDeliveredMedia(messages []gotgbot.Message, post PostInfo) (DeliveredMedia, bool) {
+	if post.Incomplete || len(messages) == 0 {
+		return DeliveredMedia{}, false
+	}
+	if rich := messages[0].RichMessage; rich != nil {
+		if len(messages) != 1 || post.Article == nil {
+			return DeliveredMedia{}, false
+		}
+		files := appendRichDeliveredFiles(nil, rich.Blocks)
+		if len(files) == 0 || !matchesArticle(files, post.Article) {
+			return DeliveredMedia{}, false
+		}
+		return DeliveredMedia{files: files, article: true, invertMedia: post.InvertMedia}, true
 	}
 
-	var (
-		medias        []string
-		article       string
-		articleMedias []string
-		invertMedia   bool
-	)
-
-	for _, message := range messages {
+	if len(messages) != len(post.Medias) {
+		return DeliveredMedia{}, false
+	}
+	delivery := DeliveredMedia{files: make([]deliveredFile, len(messages))}
+	for i, message := range messages {
 		if message.RichMessage != nil {
-			medias = append(medias, richMessageFileIDs(message.RichMessage.Blocks, len(postInfo.Medias))...)
-			if postInfo.Article != nil {
-				articleMedias = richMessageFileIDs(message.RichMessage.Blocks, len(postInfo.Article.Media))
-				if len(articleMedias) != len(postInfo.Article.Media) {
-					return ErrNoCacheableMedia
-				}
-				article = postInfo.Article.HTML
+			return DeliveredMedia{}, false
+		}
+		var file deliveredFile
+		switch {
+		case len(message.Photo) > 0:
+			file = deliveredFile{gotgbot.InputMediaTypePhoto, bestPhotoID(message.Photo)}
+		case message.Video != nil:
+			file = deliveredFile{gotgbot.InputMediaTypeVideo, message.Video.FileId}
+		}
+		if !file.matches(post.Medias[i]) {
+			return DeliveredMedia{}, false
+		}
+		delivery.files[i] = file
+		delivery.invertMedia = delivery.invertMedia || message.ShowCaptionAboveMedia
+	}
+	return delivery, true
+}
+
+func (file deliveredFile) matches(media gotgbot.InputMedia) bool {
+	if file.id == "" {
+		return false
+	}
+	switch m := media.(type) {
+	case *gotgbot.InputMediaPhoto:
+		return m != nil && file.kind == gotgbot.InputMediaTypePhoto
+	case *gotgbot.InputMediaVideo:
+		return m != nil && file.kind == gotgbot.InputMediaTypeVideo
+	case gotgbot.InputMediaPhoto, gotgbot.InputMediaVideo:
+		return file.kind == media.GetType()
+	default:
+		return false
+	}
+}
+
+func matchesArticle(files []deliveredFile, article *ArticleContent) bool {
+	if article == nil || len(files) != len(article.Media) {
+		return false
+	}
+	for i, file := range files {
+		if !file.matches(article.Media[i].Media) {
+			return false
+		}
+	}
+	return true
+}
+
+func bestPhotoID(photos []gotgbot.PhotoSize) string {
+	var best gotgbot.PhotoSize
+	for _, photo := range photos {
+		if photo.FileId != "" && (best.FileId == "" || photo.Width*photo.Height > best.Width*best.Height) {
+			best = photo
+		}
+	}
+	return best.FileId
+}
+
+func appendRichDeliveredFiles(files []deliveredFile, blocks gotgbot.RichBlockArray) []deliveredFile {
+	for _, block := range blocks {
+		switch b := block.(type) {
+		case gotgbot.RichBlockPhoto:
+			files = append(files, deliveredFile{gotgbot.InputMediaTypePhoto, bestPhotoID(b.Photo)})
+		case gotgbot.RichBlockVideo:
+			files = append(files, deliveredFile{gotgbot.InputMediaTypeVideo, b.Video.FileId})
+		case gotgbot.RichBlockSlideshow:
+			files = appendRichDeliveredFiles(files, b.Blocks)
+		case gotgbot.RichBlockCollage:
+			files = appendRichDeliveredFiles(files, b.Blocks)
+		case gotgbot.RichBlockBlockQuotation:
+			files = appendRichDeliveredFiles(files, b.Blocks)
+		case gotgbot.RichBlockDetails:
+			files = appendRichDeliveredFiles(files, b.Blocks)
+		case gotgbot.RichBlockList:
+			for _, item := range b.Items {
+				files = appendRichDeliveredFiles(files, item.Blocks)
 			}
-			invertMedia = invertMedia || postInfo.InvertMedia
-			continue
-		}
-		invertMedia = invertMedia || message.ShowCaptionAboveMedia
-
-		if len(message.Photo) > 0 {
-			medias = append(medias, "p:"+message.Photo[0].FileId)
-			continue
-		}
-		if message.Video != nil {
-			medias = append(medias, "v:"+message.Video.FileId)
 		}
 	}
+	return files
+}
 
-	if article == "" && postInfo.Article != nil &&
-		len(postInfo.Article.Media) == len(postInfo.Medias) &&
-		len(medias) == len(postInfo.Medias) {
-		article = postInfo.Article.HTML
-		articleMedias = medias
+const (
+	cachedPhotoPrefix = "p:"
+	cachedVideoPrefix = "v:"
+)
+
+func cachedFileIDs(files []deliveredFile) []string {
+	var ids []string
+	for _, file := range files {
+		prefix := cachedPhotoPrefix
+		if file.kind == gotgbot.InputMediaTypeVideo {
+			prefix = cachedVideoPrefix
+		}
+		ids = append(ids, prefix+file.id)
 	}
+	return ids
+}
 
-	if len(medias) != len(postInfo.Medias) || (len(medias) == 0 && len(articleMedias) == 0) {
-		return ErrNoCacheableMedia
+func (delivery DeliveredMedia) cacheEntry(post PostInfo) (Medias, error) {
+	if post.Incomplete || len(delivery.files) == 0 {
+		return Medias{}, ErrNoCacheableMedia
 	}
+	album := Medias{Caption: sanitizeCaptionForCache(post.Caption), InvertMedia: delivery.invertMedia}
+	ids := cachedFileIDs(delivery.files)
+	if delivery.article {
+		if post.Article == nil || len(post.Medias) > len(delivery.files) {
+			return Medias{}, ErrNoCacheableMedia
+		}
+		for i, media := range post.Medias {
+			if !delivery.files[i].matches(media) {
+				return Medias{}, ErrNoCacheableMedia
+			}
+		}
+		if len(post.Medias) > 0 {
+			album.Medias = ids[:len(post.Medias)]
+		}
+		album.Article = post.Article.HTML
+		album.ArticleMedias = ids
+	} else {
+		album.Medias = ids
+		if matchesArticle(delivery.files, post.Article) {
+			album.Article = post.Article.HTML
+			album.ArticleMedias = ids
+		}
+	}
+	return album, nil
+}
 
-	album := Medias{
-		Caption:       sanitizeCaptionForCache(postInfo.Caption),
-		Medias:        medias,
-		InvertMedia:   invertMedia,
-		Article:       article,
-		ArticleMedias: articleMedias,
+func SetMediaCache(delivery DeliveredMedia, postInfo PostInfo) error {
+	album, err := delivery.cacheEntry(postInfo)
+	if err != nil {
+		return err
 	}
 
 	jsonValue, err := json.Marshal(album)
@@ -97,45 +219,15 @@ func sanitizeCaptionForCache(caption string) string {
 	return strings.TrimSpace(trailingOpenLinkRegex.ReplaceAllString(caption, ""))
 }
 
-func richMessageFileIDs(blocks gotgbot.RichBlockArray, max int) []string {
-	ids := make([]string, 0, max)
-	var walk func(blocks []gotgbot.RichBlock)
-	walk = func(blocks []gotgbot.RichBlock) {
-		if len(ids) >= max {
-			return
-		}
-		for _, block := range blocks {
-			if len(ids) >= max {
-				return
-			}
-			switch b := block.(type) {
-			case gotgbot.RichBlockPhoto:
-				if len(b.Photo) > 0 {
-					ids = append(ids, "p:"+b.Photo[0].FileId)
-				}
-			case gotgbot.RichBlockVideo:
-				ids = append(ids, "v:"+b.Video.FileId)
-			case gotgbot.RichBlockSlideshow:
-				walk(b.Blocks)
-			case gotgbot.RichBlockCollage:
-				walk(b.Blocks)
-			case gotgbot.RichBlockBlockQuotation:
-				walk(b.Blocks)
-			case gotgbot.RichBlockDetails:
-				walk(b.Blocks)
-			}
-		}
-	}
-	walk(blocks)
-	return ids
-}
-
 func GetMediaCache(postID string) (PostInfo, error) {
 	cached, err := cache.GetCache("media-cache:" + postID)
 	if err != nil {
 		return PostInfo{}, err
 	}
+	return decodeMediaCache(postID, cached)
+}
 
+func decodeMediaCache(postID, cached string) (PostInfo, error) {
 	var medias Medias
 	if err := json.Unmarshal([]byte(cached), &medias); err != nil {
 		return PostInfo{}, fmt.Errorf("couldn't unmarshal medias JSON: %v", err)
@@ -143,40 +235,8 @@ func GetMediaCache(postID string) (PostInfo, error) {
 
 	inputMedias := make([]gotgbot.InputMedia, 0, len(medias.Medias))
 	for _, raw := range medias.Medias {
-		mediaID := raw
-		mediaType := ""
-
-		if strings.HasPrefix(raw, "p:") {
-			mediaType = "photo"
-			mediaID = strings.TrimPrefix(raw, "p:")
-		} else if strings.HasPrefix(raw, "v:") {
-			mediaType = "video"
-			mediaID = strings.TrimPrefix(raw, "v:")
-		}
-
-		if mediaType == "" {
-			switch utils.FileTypeByFileID(mediaID) {
-			case 2:
-				mediaType = "photo"
-			case 4, 9:
-				mediaType = "video"
-			default:
-				continue
-			}
-		}
-
-		switch mediaType {
-		case "photo":
-			inputMedias = append(inputMedias, &gotgbot.InputMediaPhoto{
-				Media:                 gotgbot.InputFileByID(mediaID),
-				ShowCaptionAboveMedia: medias.InvertMedia,
-			})
-		case "video":
-			inputMedias = append(inputMedias, &gotgbot.InputMediaVideo{
-				Media:                 gotgbot.InputFileByID(mediaID),
-				ShowCaptionAboveMedia: medias.InvertMedia,
-				SupportsStreaming:     true,
-			})
+		if media := decodeCachedMedia(raw, medias.InvertMedia, true); media != nil {
+			inputMedias = append(inputMedias, media)
 		}
 	}
 
@@ -184,39 +244,10 @@ func GetMediaCache(postID string) (PostInfo, error) {
 	if medias.Article != "" && len(medias.ArticleMedias) > 0 {
 		articleMedia := make([]gotgbot.InputRichMessageMedia, 0, len(medias.ArticleMedias))
 		for i, raw := range medias.ArticleMedias {
-			mediaID := raw
-			mediaType := ""
-
-			if strings.HasPrefix(raw, "p:") {
-				mediaType = "photo"
-				mediaID = strings.TrimPrefix(raw, "p:")
-			} else if strings.HasPrefix(raw, "v:") {
-				mediaType = "video"
-				mediaID = strings.TrimPrefix(raw, "v:")
-			}
-
-			if mediaType == "" {
-				switch utils.FileTypeByFileID(mediaID) {
-				case 2:
-					mediaType = "photo"
-				case 4, 9:
-					mediaType = "video"
-				default:
-					continue
-				}
-			}
-
-			id := strconv.Itoa(i + 1)
-			switch mediaType {
-			case "photo":
+			if media := decodeCachedMedia(raw, false, false); media != nil {
 				articleMedia = append(articleMedia, gotgbot.InputRichMessageMedia{
-					Id:    id,
-					Media: &gotgbot.InputMediaPhoto{Media: gotgbot.InputFileByID(mediaID)},
-				})
-			case "video":
-				articleMedia = append(articleMedia, gotgbot.InputRichMessageMedia{
-					Id:    id,
-					Media: &gotgbot.InputMediaVideo{Media: gotgbot.InputFileByID(mediaID)},
+					Id:    strconv.Itoa(i + 1),
+					Media: media,
 				})
 			}
 		}
@@ -232,6 +263,38 @@ func GetMediaCache(postID string) (PostInfo, error) {
 		InvertMedia: medias.InvertMedia,
 		Article:     articleContent,
 	}, nil
+}
+
+func decodeCachedMedia(raw string, invertMedia, streaming bool) gotgbot.InputMedia {
+	var kind string
+	switch {
+	case strings.HasPrefix(raw, cachedPhotoPrefix):
+		kind = gotgbot.InputMediaTypePhoto
+		raw = strings.TrimPrefix(raw, cachedPhotoPrefix)
+	case strings.HasPrefix(raw, cachedVideoPrefix):
+		kind = gotgbot.InputMediaTypeVideo
+		raw = strings.TrimPrefix(raw, cachedVideoPrefix)
+	default:
+		switch utils.FileTypeByFileID(raw) {
+		case 2:
+			kind = gotgbot.InputMediaTypePhoto
+		case 4, 9:
+			kind = gotgbot.InputMediaTypeVideo
+		default:
+			return nil
+		}
+	}
+	if kind == gotgbot.InputMediaTypePhoto {
+		return &gotgbot.InputMediaPhoto{
+			Media:                 gotgbot.InputFileByID(raw),
+			ShowCaptionAboveMedia: invertMedia,
+		}
+	}
+	return &gotgbot.InputMediaVideo{
+		Media:                 gotgbot.InputFileByID(raw),
+		ShowCaptionAboveMedia: invertMedia,
+		SupportsStreaming:     streaming,
+	}
 }
 
 func SetYoutubeCache(replied *gotgbot.Message, youtubeID string) error {

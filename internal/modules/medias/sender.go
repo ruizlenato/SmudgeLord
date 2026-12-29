@@ -280,10 +280,10 @@ func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo do
 	}
 	complete := !postInfo.Incomplete && expected > 0 && len(sent) == expected
 	if complete {
-		cacheable := f.publishDelivery(postInfo, sent, sentAsArticle)
+		delivered, cacheable := f.publishDelivery(postInfo, sent, sentAsArticle)
 		deleteLinkMessageIfEnabled(b, msg.Chat, msg.MessageId)
 		if cacheable {
-			if err := downloader.SetMediaCache(sent, postInfo); err != nil && !errors.Is(err, downloader.ErrNoCacheableMedia) {
+			if err := downloader.SetMediaCache(delivered, postInfo); err != nil && !errors.Is(err, downloader.ErrNoCacheableMedia) {
 				slog.Error("Couldn't set media cache", "error", err)
 			}
 		}
