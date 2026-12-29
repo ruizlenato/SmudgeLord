@@ -262,7 +262,7 @@ func Load(dispatcher *ext.Dispatcher) {
 	dispatcher.AddHandler(handlers.NewMessage(message.HasPrefix("brb"), setAFKHandler))
 	dispatcher.AddHandlerToGroup(handlers.NewMessage(message.All, checkAFKMessage), -3)
 
-	utils.SaveHelp("afk")
+	telegram.SaveHelp("afk")
 }
 
 func extractReason(text string) string {

@@ -16,7 +16,6 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/database/cache"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 var collageBuildState = struct {
@@ -220,7 +219,7 @@ func collageHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("lastfm-collage-error"), &gotgbot.SendMessageOpts{
 			ParseMode:       gotgbot.ParseModeHTML,
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
-			ReplyMarkup:     utils.ErrorReportKeyboard(i18n),
+			ReplyMarkup:     telegram.ErrorReportKeyboard(i18n),
 		})
 		return nil
 	}

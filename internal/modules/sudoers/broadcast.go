@@ -12,7 +12,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/config"
 	"github.com/ruizlenato/smudgelord/internal/database"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
-	"github.com/ruizlenato/smudgelord/internal/utils"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 )
 
 const (
@@ -39,35 +39,35 @@ type announceFailureReport struct {
 
 func announceSendingBlocks() []gotgbot.InputRichBlock {
 	return []gotgbot.InputRichBlock{
-		utils.RichParagraph(utils.RichBold("Sending…")),
+		telegram.RichParagraph(telegram.RichBold("Sending…")),
 	}
 }
 
 func announceProgressBlocks(processed, successCount, errorCount, total int) []gotgbot.InputRichBlock {
 	return []gotgbot.InputRichBlock{
-		utils.RichParagraph(utils.RichBold("Sending…")),
-		utils.RichParagraph(utils.RichText(fmt.Sprintf("%d/%d", processed, total))),
-		utils.RichParagraph(
-			utils.RichBold("Sent:"),
-			utils.RichText(fmt.Sprintf(" %d", successCount)),
-			utils.RichText("  "),
-			utils.RichBold("Unconfirmed:"),
-			utils.RichText(fmt.Sprintf(" %d", errorCount)),
+		telegram.RichParagraph(telegram.RichBold("Sending…")),
+		telegram.RichParagraph(telegram.RichText(fmt.Sprintf("%d/%d", processed, total))),
+		telegram.RichParagraph(
+			telegram.RichBold("Sent:"),
+			telegram.RichText(fmt.Sprintf(" %d", successCount)),
+			telegram.RichText("  "),
+			telegram.RichBold("Unconfirmed:"),
+			telegram.RichText(fmt.Sprintf(" %d", errorCount)),
 		),
 	}
 }
 
 func announceReportBlocks(successCount, errorCount, unknownCount int) []gotgbot.InputRichBlock {
 	return []gotgbot.InputRichBlock{
-		utils.RichParagraph(
-			utils.RichBold("Messages sent successfully:"),
-			utils.RichText(fmt.Sprintf(" %d", successCount)),
+		telegram.RichParagraph(
+			telegram.RichBold("Messages sent successfully:"),
+			telegram.RichText(fmt.Sprintf(" %d", successCount)),
 		),
-		utils.RichParagraph(
-			utils.RichBold("Messages unsent:"),
-			utils.RichText(fmt.Sprintf(" %d", errorCount)),
+		telegram.RichParagraph(
+			telegram.RichBold("Messages unsent:"),
+			telegram.RichText(fmt.Sprintf(" %d", errorCount)),
 		),
-		utils.RichParagraph(utils.RichBold("Delivery unknown:"), utils.RichText(fmt.Sprintf(" %d", unknownCount))),
+		telegram.RichParagraph(telegram.RichBold("Delivery unknown:"), telegram.RichText(fmt.Sprintf(" %d", unknownCount))),
 	}
 }
 
@@ -109,8 +109,8 @@ func announceBroadcast(b *gotgbot.Bot, chatID, messageID int64, content announce
 	if err != nil {
 		slog.Error("Couldn't list announce recipients", "Lang", lang, "Type", broadcastType, "Error", err.Error())
 		editAnnounceMessage(b, chatID, messageID, []gotgbot.InputRichBlock{
-			utils.RichParagraph(utils.RichBold("Broadcast failed:")),
-			utils.RichParagraph(utils.RichText(err.Error())),
+			telegram.RichParagraph(telegram.RichBold("Broadcast failed:")),
+			telegram.RichParagraph(telegram.RichText(err.Error())),
 		})
 		return
 	}
@@ -128,7 +128,7 @@ func announceBroadcast(b *gotgbot.Bot, chatID, messageID int64, content announce
 		nextSend = time.Now().Add(announceSendInterval)
 		onPause := func(resume time.Time) {
 			blocks := announceProgressBlocks(index, successCount, len(failures), len(chatIDs))
-			blocks = append(blocks, utils.RichParagraph(utils.RichText("Rate limited. Resuming at "+resume.UTC().Format(time.RFC3339))))
+			blocks = append(blocks, telegram.RichParagraph(telegram.RichText("Rate limited. Resuming at "+resume.UTC().Format(time.RFC3339))))
 			editAnnounceMessage(b, chatID, messageID, blocks)
 		}
 		stage, err := sendAnnounce(ctx, b, target, content, onPause)

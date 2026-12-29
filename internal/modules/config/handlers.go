@@ -365,5 +365,5 @@ func Load(dispatcher *ext.Dispatcher) {
 	dispatcher.AddHandler(handlers.NewCommand("disabled", disabledHandler))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Equal("disableable"), disableableHandler))
 
-	utils.SaveHelp("config")
+	telegram.SaveHelp("config")
 }

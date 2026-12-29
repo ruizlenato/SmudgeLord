@@ -17,7 +17,6 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 const (
@@ -34,7 +33,7 @@ func Load(dispatcher *ext.Dispatcher) {
 	dispatcher.AddHandler(handlers.NewCommand("referral", referralHandler))
 	dispatcher.AddHandler(handlers.NewCommand("convites", referralHandler))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("_refpnl"), referralPanelCallback))
-	utils.SaveHelp("referral")
+	telegram.SaveHelp("referral")
 }
 
 // Link returns the personal invite link of a user.
@@ -195,13 +194,13 @@ func sendPanel(b *gotgbot.Bot, chatID, userID int64, i18n func(string, ...map[st
 	count := countReferrals(userID)
 	link := Link(b.User.Username, userID)
 
-	body := utils.RichHTML(i18n("referral-message"))
-	body += "\n<hr/>\n" + utils.RichHTML(i18n("referral-invites", map[string]any{
+	body := telegram.RichHTML(i18n("referral-message"))
+	body += "\n<hr/>\n" + telegram.RichHTML(i18n("referral-invites", map[string]any{
 		"count": count,
 	}))
-	body += "\n" + utils.RichMessageButtonRow(
-		utils.RichMessageButton(i18n("referral-copy-button"), "primary", "copy_text", "text", link),
-		utils.RichMessageButton(i18n("referral-share-button"), "primary", "url", "url", "https://t.me/share/url?url="+url.QueryEscape(link)),
+	body += "\n" + telegram.RichMessageButtonRow(
+		telegram.RichMessageButton(i18n("referral-copy-button"), "primary", "copy_text", "text", link),
+		telegram.RichMessageButton(i18n("referral-share-button"), "primary", "url", "url", "https://t.me/share/url?url="+url.QueryEscape(link)),
 	)
 
 	_, err := b.SendRichMessageWithContext(context.Background(), chatID, gotgbot.InputRichMessage{Html: body}, &gotgbot.SendRichMessageOpts{

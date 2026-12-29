@@ -35,7 +35,7 @@ func noMediaMessage(ctx *ext.Context, postInfo downloader.PostInfo) string {
 func noMediaSupportKeyboard(i18n func(string, ...map[string]any) string) gotgbot.InlineKeyboardMarkup {
 	return gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{
 		Text: i18n("problem-report-button"),
-		Url:  utils.SupportGroupURL,
+		Url:  telegram.SupportGroupURL,
 	}}}}
 }
 
@@ -74,7 +74,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 			} else {
 				text = i18n("video-too-large")
 			}
-			html := utils.RichHTML(text)
+			html := telegram.RichHTML(text)
 
 			var requestedUserID int64
 			if ctx.EffectiveMessage.From != nil {
@@ -87,7 +87,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 				status := referral.GetBigVideoStatus(requestedUserID)
 				switch {
 				case status.CanDownload():
-					html += "\n<hr/>\n" + utils.RichHTML(i18n("video-too-large-full-quality", map[string]any{
+					html += "\n<hr/>\n" + telegram.RichHTML(i18n("video-too-large-full-quality", map[string]any{
 						"size":         utils.FormatBytes(postInfo.FileTooLargeSize),
 						"daily":        status.DailyRemaining,
 						"daily-quota":  referral.BigVideoDailyQuota,
@@ -95,36 +95,36 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 						"weekly-quota": referral.BigVideoWeeklyQuota,
 					}))
 					callbackData := fmt.Sprintf("_bvid|%s|%d|%d", postInfo.ID, ctx.EffectiveMessage.MessageId, requestedUserID)
-					html += "\n" + utils.RichMessageButtonRow(utils.RichMessageButton(i18n("full-quality-download-button",
+					html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("full-quality-download-button",
 						map[string]any{"size": utils.FormatBytes(postInfo.FileTooLargeSize)}), "primary", "callback_data", "data", callbackData))
 				case status.Unlocked():
-					html += "\n<hr/>\n" + utils.RichHTML(i18n("video-too-large-full-quota", map[string]any{
+					html += "\n<hr/>\n" + telegram.RichHTML(i18n("video-too-large-full-quota", map[string]any{
 						"daily-quota":  referral.BigVideoDailyQuota,
 						"weekly-quota": referral.BigVideoWeeklyQuota,
 					}))
 				default:
-					html += "\n<hr/>\n" + utils.RichHTML(i18n("video-too-large-full-locked",
+					html += "\n<hr/>\n" + telegram.RichHTML(i18n("video-too-large-full-locked",
 						map[string]any{"required": referral.RequiredReferrals}))
-					html += "\n" + utils.RichMessageButtonRow(utils.RichMessageButton(i18n("referral-unlock-button", map[string]any{
+					html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("referral-unlock-button", map[string]any{
 						"count":    status.Referrals,
 						"required": referral.RequiredReferrals,
 					}), "primary", "callback_data", "data", "_refpnl"))
 				}
-				html += "\n" + utils.RichMessageButtonRow(utils.RichMessageButton(i18n("donation-button"), "success", "url", "url", fmt.Sprintf("https://t.me/%s?start=donate", b.User.Username)))
+				html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("donation-button"), "success", "url", "url", fmt.Sprintf("https://t.me/%s?start=donate", b.User.Username)))
 				bigSectionShown = true
 			}
 
 			if postInfo.FileTooLargeAlternativeSize > 0 {
-				html += "\n<hr/>\n" + utils.RichHTML(i18n("video-too-large-alternative",
+				html += "\n<hr/>\n" + telegram.RichHTML(i18n("video-too-large-alternative",
 					map[string]any{"size": utils.FormatBytes(postInfo.FileTooLargeAlternativeSize)}))
 				if canOfferButtons {
 					callbackData := fmt.Sprintf("_qvid|%s|%d|%d", postInfo.ID, ctx.EffectiveMessage.MessageId, requestedUserID)
-					html += "\n" + utils.RichMessageButtonRow(utils.RichMessageButton(i18n("download-small-variant-button"), "primary", "callback_data", "data", callbackData))
+					html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("download-small-variant-button"), "primary", "callback_data", "data", callbackData))
 				}
 			}
 
 			if !bigSectionShown {
-				html += "\n" + utils.RichMessageButtonRow(utils.RichMessageButton(i18n("donation-button"), "success", "url", "url", fmt.Sprintf("https://t.me/%s?start=donate", b.User.Username)))
+				html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("donation-button"), "success", "url", "url", fmt.Sprintf("https://t.me/%s?start=donate", b.User.Username)))
 			}
 
 			sendRichMessageWithEphemeralFallback(b, chatID, gotgbot.InputRichMessage{Html: html}, &gotgbot.SendRichMessageOpts{

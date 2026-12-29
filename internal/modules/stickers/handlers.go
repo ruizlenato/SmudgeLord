@@ -16,8 +16,8 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
+	"github.com/ruizlenato/smudgelord/internal/telegram/conversation"
 	"github.com/ruizlenato/smudgelord/internal/utils"
-	"github.com/ruizlenato/smudgelord/internal/utils/conversation"
 )
 
 var (
@@ -51,18 +51,18 @@ func ensureConversationManager(b *gotgbot.Bot) *conversation.Manager {
 }
 
 func kangErrorMessage(i18n func(string, ...map[string]any) string, userID int64) (string, string) {
-	errorID := utils.NewUserErrorID(userID)
-	return utils.BuildErrorReportMessage(i18n, "kang-error-summary", errorID), errorID
+	errorID := telegram.NewUserErrorID(userID)
+	return telegram.BuildErrorReportMessage(i18n, "kang-error-summary", errorID), errorID
 }
 
 func sendKangErrorMessage(b *gotgbot.Bot, chatID int64, replyTo int64, userID int64, i18n func(string, ...map[string]any) string, logMsg string, err error) {
 	text, errorID := kangErrorMessage(i18n, userID)
 	if logMsg != "" {
-		utils.LogErrorWithID(logMsg, errorID, err, "userID", userID, "chatID", chatID)
+		telegram.LogErrorWithID(logMsg, errorID, err, "userID", userID, "chatID", chatID)
 	}
 
 	opts := &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML}
-	opts.ReplyMarkup = utils.ErrorReportKeyboard(i18n)
+	opts.ReplyMarkup = telegram.ErrorReportKeyboard(i18n)
 	if replyTo > 0 {
 		opts.ReplyParameters = &gotgbot.ReplyParameters{MessageId: replyTo}
 	}
@@ -70,11 +70,11 @@ func sendKangErrorMessage(b *gotgbot.Bot, chatID int64, replyTo int64, userID in
 }
 
 func answerKangErrorCallback(b *gotgbot.Bot, callbackID string, userID int64, i18n func(string, ...map[string]any) string, logMsg string, err error) {
-	errorID := utils.NewUserErrorID(userID)
+	errorID := telegram.NewUserErrorID(userID)
 	if logMsg != "" {
-		utils.LogErrorWithID(logMsg, errorID, err, "userID", userID)
+		telegram.LogErrorWithID(logMsg, errorID, err, "userID", userID)
 	}
-	_, _ = b.AnswerCallbackQuery(callbackID, &gotgbot.AnswerCallbackQueryOpts{Text: utils.BuildErrorReportAlert(i18n, "kang-error-summary", errorID), ShowAlert: true})
+	_, _ = b.AnswerCallbackQuery(callbackID, &gotgbot.AnswerCallbackQueryOpts{Text: telegram.BuildErrorReportAlert(i18n, "kang-error-summary", errorID), ShowAlert: true})
 }
 
 func isPrivateStartRequiredError(err error) bool {
@@ -221,5 +221,5 @@ func Load(dispatcher *ext.Dispatcher) {
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("kangPack"), kangPackCallback))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("createNewPack"), createNewPackCallback))
 
-	utils.SaveHelp("stickers")
+	telegram.SaveHelp("stickers")
 }

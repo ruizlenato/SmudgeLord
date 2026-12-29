@@ -14,7 +14,6 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/config"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 func announceLanguageBlocks(id string) []gotgbot.InputRichBlock {
@@ -30,12 +29,12 @@ func announceLanguageBlocks(id string) []gotgbot.InputRichBlock {
 		languageFlag, _, _ := loaded.FormatMessage("language-flag")
 		languageName, _, _ := loaded.FormatMessage("language-name")
 
-		buttons = append(buttons, utils.RichButton(languageFlag+languageName, "primary", fmt.Sprintf("announce:lang:%s:%s", locale, id)))
+		buttons = append(buttons, telegram.RichButton(languageFlag+languageName, "primary", fmt.Sprintf("announce:lang:%s:%s", locale, id)))
 	}
 
-	blocks := []gotgbot.InputRichBlock{utils.RichParagraph(utils.RichBold("Choose a language:"))}
+	blocks := []gotgbot.InputRichBlock{telegram.RichParagraph(telegram.RichBold("Choose a language:"))}
 	for _, button := range buttons {
-		blocks = append(blocks, utils.RichButtons("center", button))
+		blocks = append(blocks, telegram.RichButtons("center", button))
 	}
 
 	return blocks
@@ -43,10 +42,10 @@ func announceLanguageBlocks(id string) []gotgbot.InputRichBlock {
 
 func announceTypeBlocks(id string) []gotgbot.InputRichBlock {
 	return []gotgbot.InputRichBlock{
-		utils.RichParagraph(utils.RichBold("Choose broadcast type:")),
-		utils.RichButtons("center", utils.RichButton("Users", "primary", "announce:type:users:"+id)),
-		utils.RichButtons("center", utils.RichButton("Groups", "primary", "announce:type:groups:"+id)),
-		utils.RichButtons("center", utils.RichButton("All", "primary", "announce:type:all:"+id)),
+		telegram.RichParagraph(telegram.RichBold("Choose broadcast type:")),
+		telegram.RichButtons("center", telegram.RichButton("Users", "primary", "announce:type:users:"+id)),
+		telegram.RichButtons("center", telegram.RichButton("Groups", "primary", "announce:type:groups:"+id)),
+		telegram.RichButtons("center", telegram.RichButton("All", "primary", "announce:type:all:"+id)),
 	}
 }
 
@@ -54,11 +53,11 @@ func announceConfirmBlocks(id string, content announceContent) []gotgbot.InputRi
 	blocks := make([]gotgbot.InputRichBlock, 0, len(content.blocks)+3)
 	blocks = append(blocks, content.blocks...)
 	blocks = append(blocks,
-		utils.RichDivider(),
-		utils.RichParagraph(utils.RichBold("Do you really want to send this message?")),
-		utils.RichButtons("center",
-			utils.RichButton("Yes", "success", "announce:confirm:yes:"+id),
-			utils.RichButton("No", "danger", "announce:confirm:no:"+id),
+		telegram.RichDivider(),
+		telegram.RichParagraph(telegram.RichBold("Do you really want to send this message?")),
+		telegram.RichButtons("center",
+			telegram.RichButton("Yes", "success", "announce:confirm:yes:"+id),
+			telegram.RichButton("No", "danger", "announce:confirm:no:"+id),
 		),
 	)
 
@@ -148,7 +147,7 @@ func announceHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	case "confirm":
 		if value == "no" {
 			updateAnnounceMessage(b, chat.Id, msgID, []gotgbot.InputRichBlock{
-				utils.RichParagraph(utils.RichBold("Broadcast canceled.")),
+				telegram.RichParagraph(telegram.RichBold("Broadcast canceled.")),
 			})
 			return nil
 		}

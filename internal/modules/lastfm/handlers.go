@@ -13,6 +13,7 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	lastFMAPI "github.com/ruizlenato/smudgelord/internal/modules/lastfm/api"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -23,13 +24,13 @@ func getErrorMessage(err error, i18n func(string, ...map[string]any) string, use
 	case strings.Contains(err.Error(), "no recent tracks"):
 		return i18n("no-scrobbled-yet")
 	case strings.Contains(err.Error(), "lastFM error"):
-		errorID := utils.NewUserErrorID(userID)
-		utils.LogErrorWithID("LastFM API returned an error", errorID, err, "userID", userID)
-		return i18n("lastfm-error-with-id", utils.ErrorI18nArgs(errorID))
+		errorID := telegram.NewUserErrorID(userID)
+		telegram.LogErrorWithID("LastFM API returned an error", errorID, err, "userID", userID)
+		return i18n("lastfm-error-with-id", telegram.ErrorI18nArgs(errorID))
 	default:
-		errorID := utils.NewUserErrorID(userID)
-		utils.LogErrorWithID("Failed to load LastFM data", errorID, err, "userID", userID)
-		return i18n("lastfm-error-with-id", utils.ErrorI18nArgs(errorID))
+		errorID := telegram.NewUserErrorID(userID)
+		telegram.LogErrorWithID("Failed to load LastFM data", errorID, err, "userID", userID)
+		return i18n("lastfm-error-with-id", telegram.ErrorI18nArgs(errorID))
 	}
 }
 
@@ -49,7 +50,7 @@ func sendLastfmMessage(b *gotgbot.Bot, ctx *ext.Context, methodType string) erro
 		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 	}
 	if isError {
-		opts.ReplyMarkup = utils.ErrorReportKeyboard(i18n)
+		opts.ReplyMarkup = telegram.ErrorReportKeyboard(i18n)
 	}
 	_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, text, opts)
 
@@ -82,7 +83,7 @@ func LastfmInline(b *gotgbot.Bot, ctx *ext.Context) error {
 		},
 	}
 	if isError {
-		opts.ReplyMarkup = utils.ErrorReportKeyboard(i18n)
+		opts.ReplyMarkup = telegram.ErrorReportKeyboard(i18n)
 	}
 	opts.Text = text
 	_, _, _ = b.EditMessageText(opts)
@@ -148,5 +149,5 @@ func Load(dispatcher *ext.Dispatcher) {
 	dispatcher.AddHandler(utils.NewDisableableCommand("collage", collageHandler))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("lfmcol"), collageCallbackHandler))
 
-	utils.SaveHelp("lastfm")
+	telegram.SaveHelp("lastfm")
 }

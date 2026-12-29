@@ -14,7 +14,7 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
-	"github.com/ruizlenato/smudgelord/internal/utils/conversation"
+	"github.com/ruizlenato/smudgelord/internal/telegram/conversation"
 )
 
 var convManager *conversation.Manager

@@ -502,5 +502,5 @@ func Load(dispatcher *ext.Dispatcher) {
 	dispatcher.AddHandler(utils.NewDisableableCommand("slap", slapHandler))
 	dispatcher.AddHandler(utils.NewDisableableCommand("jsondump", jsondumpHandler))
 
-	utils.SaveHelp("misc")
+	telegram.SaveHelp("misc")
 }

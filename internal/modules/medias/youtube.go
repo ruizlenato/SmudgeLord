@@ -100,9 +100,9 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	messageID := ctx.CallbackQuery.Message.GetMessageId()
 	data := strings.Split(ctx.CallbackQuery.Data, "|")
 	if len(data) < 6 {
-		errorID := utils.NewUserErrorID(ctx.CallbackQuery.From.Id)
-		utils.LogErrorWithID("Invalid youtube callback data", errorID, fmt.Errorf("invalid callback payload"), "data", ctx.CallbackQuery.Data)
-		_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: utils.BuildErrorReportAlert(i18n, "youtube-error-summary", errorID), ShowAlert: true})
+		errorID := telegram.NewUserErrorID(ctx.CallbackQuery.From.Id)
+		telegram.LogErrorWithID("Invalid youtube callback data", errorID, fmt.Errorf("invalid callback payload"), "data", ctx.CallbackQuery.Data)
+		_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: telegram.BuildErrorReportAlert(i18n, "youtube-error-summary", errorID), ShowAlert: true})
 		return nil
 	}
 	requestedUser, _ := strconv.Atoi(data[5])
@@ -138,9 +138,9 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	mediaFile, cleanup, video, err := youtube.Downloader(data)
 	if err != nil {
-		errorID := utils.NewUserErrorID(ctx.CallbackQuery.From.Id)
-		utils.LogErrorWithID("Failed to download youtube media", errorID, err, "videoID", data[1])
-		_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{Text: utils.BuildErrorReportMessage(i18n, "youtube-error-summary", errorID), ChatId: chat.Id, MessageId: messageID, ParseMode: gotgbot.ParseModeHTML, ReplyMarkup: utils.ErrorReportKeyboard(i18n)})
+		errorID := telegram.NewUserErrorID(ctx.CallbackQuery.From.Id)
+		telegram.LogErrorWithID("Failed to download youtube media", errorID, err, "videoID", data[1])
+		_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{Text: telegram.BuildErrorReportMessage(i18n, "youtube-error-summary", errorID), ChatId: chat.Id, MessageId: messageID, ParseMode: gotgbot.ParseModeHTML, ReplyMarkup: telegram.ErrorReportKeyboard(i18n)})
 		return nil
 	}
 	if cleanup != nil {
@@ -183,9 +183,9 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		})
 	}
 	if err != nil {
-		errorID := utils.NewUserErrorID(ctx.CallbackQuery.From.Id)
-		utils.LogErrorWithID("Couldn't send youtube media", errorID, err, "format", data[0], "videoID", data[1])
-		_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{Text: utils.BuildErrorReportMessage(i18n, "youtube-error-summary", errorID), ChatId: chat.Id, MessageId: messageID, ParseMode: gotgbot.ParseModeHTML, ReplyMarkup: utils.ErrorReportKeyboard(i18n)})
+		errorID := telegram.NewUserErrorID(ctx.CallbackQuery.From.Id)
+		telegram.LogErrorWithID("Couldn't send youtube media", errorID, err, "format", data[0], "videoID", data[1])
+		_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{Text: telegram.BuildErrorReportMessage(i18n, "youtube-error-summary", errorID), ChatId: chat.Id, MessageId: messageID, ParseMode: gotgbot.ParseModeHTML, ReplyMarkup: telegram.ErrorReportKeyboard(i18n)})
 		return nil
 	}
 	_, _ = b.DeleteMessageWithContext(context.Background(), chat.Id, messageID, nil)
@@ -217,7 +217,7 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	data := strings.Split(ctx.CallbackQuery.Data, "|")
 	if len(data) != 4 {
 		_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
-			Text: utils.StripTags(i18n(failedKey)), ShowAlert: true,
+			Text: telegram.StripTags(i18n(failedKey)), ShowAlert: true,
 		})
 		return nil
 	}
@@ -234,18 +234,18 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		if err != nil {
 			slog.Error("Couldn't reserve big video download", "UserID", requestedUser, "Error", err.Error())
 			_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
-				Text: utils.StripTags(i18n(failedKey)), ShowAlert: true,
+				Text: telegram.StripTags(i18n(failedKey)), ShowAlert: true,
 			})
 			return nil
 		}
 		if !ok {
 			if !referral.IsUnlocked(int64(requestedUser)) {
 				_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
-					Text: utils.StripTags(i18n("video-too-large-full-locked", map[string]any{"required": referral.RequiredReferrals})), ShowAlert: true,
+					Text: telegram.StripTags(i18n("video-too-large-full-locked", map[string]any{"required": referral.RequiredReferrals})), ShowAlert: true,
 				})
 			} else {
 				_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{
-					Text: utils.StripTags(i18n("video-too-large-full-quota", map[string]any{
+					Text: telegram.StripTags(i18n("video-too-large-full-quota", map[string]any{
 						"daily-quota":  referral.BigVideoDailyQuota,
 						"weekly-quota": referral.BigVideoWeeklyQuota,
 					})), ShowAlert: true,
@@ -271,7 +271,7 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	_, _ = b.AnswerCallbackQueryWithContext(context.Background(), ctx.CallbackQuery.Id, nil)
 	_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{
-		RichMessage: &gotgbot.InputRichMessage{Html: utils.RichHTML(i18n("downloading"))},
+		RichMessage: &gotgbot.InputRichMessage{Html: telegram.RichHTML(i18n("downloading"))},
 		ChatId:      chat.Id,
 		MessageId:   noticeMessageID,
 	})
@@ -292,7 +292,7 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		slog.Warn("variantDownloadCallback: no media downloaded",
 			"postURL", postURL, "big", big, "FileTooLarge", postInfo.FileTooLarge)
 		_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{
-			RichMessage: &gotgbot.InputRichMessage{Html: utils.RichHTML(i18n(failedKey))},
+			RichMessage: &gotgbot.InputRichMessage{Html: telegram.RichHTML(i18n(failedKey))},
 			ChatId:      chat.Id,
 			MessageId:   noticeMessageID,
 		})
@@ -313,7 +313,7 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		_, _ = b.DeleteMessageWithContext(context.Background(), chat.Id, noticeMessageID, nil)
 	} else {
 		_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{
-			RichMessage: &gotgbot.InputRichMessage{Html: utils.RichHTML(i18n(failedKey))},
+			RichMessage: &gotgbot.InputRichMessage{Html: telegram.RichHTML(i18n(failedKey))},
 			ChatId:      chat.Id,
 			MessageId:   noticeMessageID,
 		})

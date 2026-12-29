@@ -11,6 +11,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/config"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
+	"github.com/ruizlenato/smudgelord/internal/telegram"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
@@ -88,8 +89,8 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 
 	uploaded, err := uploadMediaToLogChannel(context.Background(), b, postInfo.Medias[0], postInfo.InvertMedia)
 	if err != nil {
-		errorID := utils.NewUserErrorID(inlineResult.From.Id)
-		utils.LogErrorWithID("Failed to upload media to log channel", errorID, err, "query", inlineResult.Query)
+		errorID := telegram.NewUserErrorID(inlineResult.From.Id)
+		telegram.LogErrorWithID("Failed to upload media to log channel", errorID, err, "query", inlineResult.Query)
 		sendInlineError(ctx, b, inlineResult.InlineMessageId, i18n, errorID)
 		return nil
 	}
@@ -113,8 +114,8 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 		}
 	}
 	if media == nil {
-		errorID := utils.NewUserErrorID(inlineResult.From.Id)
-		utils.LogErrorWithID("Unable to determine inline media type", errorID, nil, "query", inlineResult.Query)
+		errorID := telegram.NewUserErrorID(inlineResult.From.Id)
+		telegram.LogErrorWithID("Unable to determine inline media type", errorID, nil, "query", inlineResult.Query)
 		sendInlineError(ctx, b, inlineResult.InlineMessageId, i18n, errorID)
 		return nil
 	}
@@ -123,8 +124,8 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 		ReplyMarkup:     openLinkKeyboard(buttonText, inlineResult.Query),
 	})
 	if err != nil {
-		errorID := utils.NewUserErrorID(inlineResult.From.Id)
-		utils.LogErrorWithID("Failed to edit inline message media", errorID, err, "query", inlineResult.Query)
+		errorID := telegram.NewUserErrorID(inlineResult.From.Id)
+		telegram.LogErrorWithID("Failed to edit inline message media", errorID, err, "query", inlineResult.Query)
 		sendInlineError(ctx, b, inlineResult.InlineMessageId, i18n, errorID)
 	}
 	return nil
@@ -151,9 +152,9 @@ func uploadMediaToLogChannel(ctx context.Context, b *gotgbot.Bot, media gotgbot.
 
 func sendInlineError(ctx *ext.Context, b *gotgbot.Bot, inlineID string, i18n func(string, ...map[string]any) string, errorID string) {
 	_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{
-		Text:            utils.BuildErrorReportMessage(i18n, "media-error-summary", errorID),
+		Text:            telegram.BuildErrorReportMessage(i18n, "media-error-summary", errorID),
 		InlineMessageId: inlineID,
 		ParseMode:       gotgbot.ParseModeHTML,
-		ReplyMarkup:     utils.ErrorReportKeyboard(i18n),
+		ReplyMarkup:     telegram.ErrorReportKeyboard(i18n),
 	})
 }

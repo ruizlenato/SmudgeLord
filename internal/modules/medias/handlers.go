@@ -153,5 +153,5 @@ func Load(dispatcher *ext.Dispatcher) {
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("_bvid"), variantDownloadCallback))
 	dispatcher.AddHandler(handlers.NewMyChatMember(nil, myChatMemberHandler))
 
-	utils.SaveHelp("medias")
+	telegram.SaveHelp("medias")
 }

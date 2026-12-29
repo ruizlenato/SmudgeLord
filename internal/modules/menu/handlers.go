@@ -18,7 +18,6 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/modules/misc"
 	"github.com/ruizlenato/smudgelord/internal/modules/referral"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
-	"github.com/ruizlenato/smudgelord/internal/utils"
 )
 
 func createStartKeyboard(i18n func(string, ...map[string]any) string) gotgbot.InlineKeyboardMarkup {
@@ -215,7 +214,7 @@ func helpMenuCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		ParseMode:          gotgbot.ParseModeHTML,
 		LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true},
 		ReplyMarkup: gotgbot.InlineKeyboardMarkup{
-			InlineKeyboard: utils.GetHelpKeyboard(i18n),
+			InlineKeyboard: telegram.GetHelpKeyboard(i18n),
 		},
 	})
 	return nil
