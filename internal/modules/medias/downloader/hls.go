@@ -24,15 +24,90 @@ import (
 
 var extinfNoCommaRegex = regexp.MustCompile(`(?m)^(#EXTINF:-?[0-9.]+)[ \t]*$`)
 
-const maxM3U8PlaylistSize int64 = 8 << 20
+const (
+	maxM3U8PlaylistSize    int64 = 8 << 20
+	maxM3U8Entries               = 8192
+	maxM3U8RenditionChecks       = 1 << 18
+)
+
+var errSegmentSpoolFull = errors.New("HLS segment spooling reached the playlist byte limit")
 
 type downloadedSegment struct {
 	name string
 	size int64
 }
 
-func decodeM3U8(body []byte) (m3u8.Playlist, m3u8.ListType, error) {
+type segmentSpool struct {
+	mu    sync.Mutex
+	used  int64
+	limit int64
+}
+
+func (s *segmentSpool) discard(size int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.used -= size
+}
+
+func (s *segmentSpool) sizeWithUnwritten(size int64) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.used + size
+}
+
+type segmentSpoolWriter struct {
+	spool          *segmentSpool
+	file           *os.File
+	written        int64
+	verifyOverflow bool
+	overflow       bool
+}
+
+func (w *segmentSpoolWriter) Write(data []byte) (int, error) {
+	if w.overflow {
+		return len(data), nil
+	}
+	w.spool.mu.Lock()
+	defer w.spool.mu.Unlock()
+	if int64(len(data)) > w.spool.limit-w.spool.used {
+		if w.verifyOverflow {
+			w.overflow = true
+			return len(data), nil
+		}
+		return 0, errSegmentSpoolFull
+	}
+	n, err := w.file.Write(data)
+	w.spool.used += int64(n)
+	w.written += int64(n)
+	return n, err
+}
+
+type segmentCleanupError struct{ error }
+
+func DecodeM3U8Playlist(body []byte) (m3u8.Playlist, m3u8.ListType, error) {
+	if err := checkMediaSize(int64(len(body)), maxM3U8PlaylistSize); err != nil {
+		return nil, 0, err
+	}
 	body = bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF})
+	segments, variants, renditions, renditionChecks := 0, 0, 0, 0
+	for line := range bytes.Lines(body) {
+		line = bytes.TrimSpace(line)
+		switch {
+		case bytes.HasPrefix(line, []byte("#EXTINF:")):
+			segments++
+		case bytes.HasPrefix(line, []byte("#EXT-X-STREAM-INF:")), bytes.HasPrefix(line, []byte("#EXT-X-I-FRAME-STREAM-INF:")):
+			variants++
+		case bytes.HasPrefix(line, []byte("#EXT-X-MEDIA:")):
+			renditions++
+		}
+		if segments+variants+renditions > maxM3U8Entries {
+			return nil, 0, fmt.Errorf("m3u8 playlist exceeds %d entries", maxM3U8Entries)
+		}
+		renditionChecks += variants * renditions
+		if renditionChecks > maxM3U8RenditionChecks {
+			return nil, 0, errors.New("m3u8 playlist has too many variant rendition combinations")
+		}
+	}
 	return m3u8.DecodeFrom(bytes.NewReader(extinfNoCommaRegex.ReplaceAll(body, []byte("$1,"))), true)
 }
 
@@ -59,18 +134,13 @@ func spoolM3U8(ctx context.Context, raw []byte, m3u8URL *url.URL, client *http.C
 		return nil, nil, err
 	}
 
-	segmentURLs := make([]string, 0, mediaPlaylist.Count())
+	segmentURIs := make([]string, 0, mediaPlaylist.Count())
 	for _, segment := range mediaPlaylist.Segments {
-		if segment == nil {
-			continue
+		if segment != nil {
+			segmentURIs = append(segmentURIs, segment.URI)
 		}
-		segmentURL, err := resolveM3U8Reference(mediaURL, segment.URI)
-		if err != nil {
-			return nil, nil, fmt.Errorf("invalid m3u8 segment URL: %w", err)
-		}
-		segmentURLs = append(segmentURLs, segmentURL.String())
 	}
-	segmentCount := len(segmentURLs)
+	segmentCount := len(segmentURIs)
 	if segmentCount == 0 {
 		return nil, nil, errors.New("no segments found in media playlist")
 	}
@@ -97,6 +167,14 @@ func spoolM3U8(ctx context.Context, raw []byte, m3u8URL *url.URL, client *http.C
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	spool := &segmentSpool{limit: limit}
+	download := func(index int, verifyOverflow bool) (downloadedSegment, error) {
+		segmentURL, err := resolveM3U8Reference(mediaURL, segmentURIs[index])
+		if err != nil {
+			return downloadedSegment{}, fmt.Errorf("invalid m3u8 segment URL: %w", err)
+		}
+		return downloadSegment(ctx, segmentURL.String(), client, anubisSolver, spool, verifyOverflow)
+	}
 	for range min(maxConcurrentSegments, segmentCount) {
 		wg.Add(1)
 		go func() {
@@ -106,7 +184,7 @@ func spoolM3U8(ctx context.Context, raw []byte, m3u8URL *url.URL, client *http.C
 				if index >= segmentCount {
 					return
 				}
-				segment, err := downloadSegment(ctx, segmentURLs[index], client, anubisSolver, limit)
+				segment, err := download(index, false)
 				results <- segmentResult{index: index, segment: segment, err: err}
 			}
 		}()
@@ -118,27 +196,24 @@ func spoolM3U8(ctx context.Context, raw []byte, m3u8URL *url.URL, client *http.C
 	}()
 
 	var failedIndexes []int
-	var sizeErr *FileTooLargeError
+	var fatalErr error
 	var totalSize int64
 	for result := range results {
+		segmentFiles[result.index] = result.segment.name
 		if result.err != nil {
-			if sizeErr == nil && errors.As(result.err, &sizeErr) {
+			var sizeErr *FileTooLargeError
+			var cleanupErr *segmentCleanupError
+			if fatalErr == nil && (errors.As(result.err, &sizeErr) || errors.As(result.err, &cleanupErr)) {
+				fatalErr = result.err
 				cancel()
 			}
 			failedIndexes = append(failedIndexes, result.index)
 			continue
 		}
-		segmentFiles[result.index] = result.segment.name
-		if sizeErr == nil {
-			totalSize += result.segment.size
-			if totalSize > limit {
-				sizeErr = NewFileTooLargeError(totalSize, limit)
-				cancel()
-			}
-		}
+		totalSize += result.segment.size
 	}
-	if sizeErr != nil {
-		return nil, nil, sizeErr
+	if fatalErr != nil {
+		return nil, nil, fatalErr
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -147,9 +222,12 @@ func spoolM3U8(ctx context.Context, raw []byte, m3u8URL *url.URL, client *http.C
 	remainingFailures := 0
 	var firstErr error
 	for _, index := range failedIndexes {
-		segment, err := downloadSegment(ctx, segmentURLs[index], client, anubisSolver, limit)
+		segment, err := download(index, true)
+		segmentFiles[index] = segment.name
 		if err != nil {
-			if errors.As(err, &sizeErr) || ctx.Err() != nil {
+			var sizeErr *FileTooLargeError
+			var cleanupErr *segmentCleanupError
+			if errors.As(err, &sizeErr) || errors.As(err, &cleanupErr) || ctx.Err() != nil {
 				return nil, nil, err
 			}
 			remainingFailures++
@@ -158,11 +236,7 @@ func spoolM3U8(ctx context.Context, raw []byte, m3u8URL *url.URL, client *http.C
 			}
 			continue
 		}
-		segmentFiles[index] = segment.name
 		totalSize += segment.size
-		if err := checkMediaSize(totalSize, limit); err != nil {
-			return nil, nil, err
-		}
 	}
 
 	if remainingFailures > 0 {
@@ -186,7 +260,7 @@ func resolveM3U8Playlist(ctx context.Context, body []byte, baseURL *url.URL, cli
 		if err := checkMediaSize(int64(len(body)), limit); err != nil {
 			return nil, nil, nil, err
 		}
-		playlist, _, err := decodeM3U8(body)
+		playlist, _, err := DecodeM3U8Playlist(body)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("failed to decode m3u8 playlist: %w", err)
 		}
@@ -238,19 +312,12 @@ func fetchM3U8Playlist(ctx context.Context, playlistURL string, client *http.Cli
 		return nil, nil, err
 	}
 	defer body.Close()
-	baseURL, err := m3u8ResponseURL(resp, playlistURL)
+	baseURL, err := body.baseURL(playlistURL)
 	if err != nil {
 		return nil, nil, err
 	}
 	raw, err := io.ReadAll(body)
 	return raw, baseURL, err
-}
-
-func m3u8ResponseURL(response *http.Response, fallback string) (*url.URL, error) {
-	if response != nil && response.Request != nil && response.Request.URL != nil {
-		return response.Request.URL, nil
-	}
-	return url.Parse(fallback)
 }
 
 func resolveM3U8Reference(baseURL *url.URL, uri string) (*url.URL, error) {
@@ -285,37 +352,38 @@ func FetchM3U8ToFile(playlistURL string, client *http.Client, anubisSolver Anubi
 	return file, cleanup, nil
 }
 
-func downloadSegment(ctx context.Context, segmentURL string, client *http.Client, anubisSolver AnubisSolver, limit int64) (downloadedSegment, error) {
+func downloadSegment(ctx context.Context, segmentURL string, client *http.Client, anubisSolver AnubisSolver, spool *segmentSpool, verifyOverflow bool) (downloadedSegment, error) {
 	if client == nil {
 		client = httpclient.StreamClient
 	}
 	type segment struct {
 		file    downloadedSegment
-		sizeErr *FileTooLargeError
+		stopErr error
 	}
 	result, err := httpclient.RetryWithBackoffContext(ctx,
 		func(ctx context.Context) (segment, error) {
-			file, err := spoolSegment(ctx, segmentURL, client, anubisSolver, limit)
+			file, err := spoolSegment(ctx, segmentURL, client, anubisSolver, spool, verifyOverflow)
 			var sizeErr *FileTooLargeError
-			if errors.As(err, &sizeErr) {
-				return segment{sizeErr: sizeErr}, nil
+			var cleanupErr *segmentCleanupError
+			if errors.Is(err, errSegmentSpoolFull) || errors.As(err, &sizeErr) || errors.As(err, &cleanupErr) {
+				return segment{file: file, stopErr: err}, nil
 			}
 			return segment{file: file}, err
 		},
 		3, 500*time.Millisecond, 3*time.Second, 2,
 	)
-	if result.sizeErr != nil {
-		return downloadedSegment{}, result.sizeErr
+	if result.stopErr != nil {
+		return result.file, result.stopErr
 	}
 	return result.file, err
 }
 
-func spoolSegment(ctx context.Context, segmentURL string, client *http.Client, solver AnubisSolver, limit int64) (downloadedSegment, error) {
+func spoolSegment(ctx context.Context, segmentURL string, client *http.Client, solver AnubisSolver, spool *segmentSpool, verifyOverflow bool) (downloadedSegment, error) {
 	resp, err := requestCustomMedia(ctx, segmentURL, client)
 	if err != nil {
 		return downloadedSegment{}, err
 	}
-	body, err := openMediaResponse(ctx, segmentURL, resp, limit, client, solver)
+	body, err := openMediaResponse(ctx, segmentURL, resp, spool.limit, client, solver)
 	if err != nil {
 		return downloadedSegment{}, err
 	}
@@ -323,16 +391,27 @@ func spoolSegment(ctx context.Context, segmentURL string, client *http.Client, s
 	if err := CheckDiskSpace(body.contentLength); err != nil {
 		return downloadedSegment{}, err
 	}
-	file, cleanup, err := spoolMedia(ctx, body, "*.ts")
+	file, err := os.CreateTemp("", "*.ts")
 	if err != nil {
 		return downloadedSegment{}, err
 	}
-	info, statErr := file.Stat()
-	if err := errors.Join(statErr, file.Close()); err != nil {
-		cleanup()
+	name := file.Name()
+	writer := &segmentSpoolWriter{spool: spool, file: file, verifyOverflow: verifyOverflow}
+	n, err := io.Copy(writer, body)
+	if err == nil && n == 0 {
+		err = errors.New("empty media response")
+	}
+	if err == nil && writer.overflow {
+		err = NewFileTooLargeError(spool.sizeWithUnwritten(n-writer.written), spool.limit)
+	}
+	if err := errors.Join(err, file.Close(), ctx.Err()); err != nil {
+		if removeErr := os.Remove(name); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return downloadedSegment{name: name}, &segmentCleanupError{fmt.Errorf("remove failed HLS segment: %w", removeErr)}
+		}
+		spool.discard(writer.written)
 		return downloadedSegment{}, err
 	}
-	return downloadedSegment{name: file.Name(), size: info.Size()}, nil
+	return downloadedSegment{name: name, size: n}, nil
 }
 
 func mergeSegments(ctx context.Context, segmentFiles []string, totalSize, limit int64) (*os.File, func(), error) {

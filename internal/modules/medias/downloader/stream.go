@@ -70,6 +70,7 @@ type mediaBody struct {
 	close         func() error
 	contentLength int64
 	contentType   string
+	responseURL   *url.URL
 }
 
 func (r *mediaBody) Close() error { return r.close() }
@@ -174,6 +175,9 @@ func (t mediaLimitTransport) RoundTrip(req *http.Request) (*http.Response, error
 		finish()
 		return response, err
 	}
+	if response.Request == nil {
+		response.Request = req
+	}
 	if err := checkMediaSize(response.ContentLength, t.limit); err != nil {
 		response.Body.Close()
 		finish()
@@ -207,6 +211,9 @@ func openMediaResponse(ctx context.Context, mediaURL string, response *http.Resp
 	body := limitMediaBody(ctx, response.Body, limit)
 	body.contentLength = response.ContentLength
 	body.contentType = response.Header.Get("Content-Type")
+	if response.Request != nil {
+		body.responseURL = response.Request.URL
+	}
 	if err := ctx.Err(); err != nil {
 		body.Close()
 		return nil, err
@@ -233,19 +240,24 @@ func openMediaResponse(ctx context.Context, mediaURL string, response *http.Resp
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			data, err := solver(mediaURL, mediaClientWithLimit(ctx, client, limit))
+			solved, err := solver(mediaURL, mediaClientWithLimit(ctx, client, min(limit, maxInMemoryMediaSize)))
 			if ctxErr := ctx.Err(); ctxErr != nil {
+				if solved != nil && solved.Body != nil {
+					solved.Body.Close()
+				}
 				return nil, ctxErr
 			}
 			if err != nil {
+				if solved != nil && solved.Body != nil {
+					solved.Body.Close()
+				}
 				return nil, err
 			}
-			if err := checkMediaSize(int64(len(data)), limit); err != nil {
-				return nil, err
+			solvedBody, err := openMediaResponse(ctx, mediaURL, solved, limit, nil, nil)
+			if err == nil && solvedBody.responseURL == nil {
+				solvedBody.responseURL = body.responseURL
 			}
-			solved := limitMediaBody(ctx, io.NopCloser(bytes.NewReader(data)), limit)
-			solved.contentLength = int64(len(data))
-			return solved, nil
+			return solvedBody, err
 		}
 		reader := io.Reader(bytes.NewReader(prefix))
 		if err == nil {
@@ -288,7 +300,7 @@ func spoolHTTPMedia(ctx context.Context, mediaURL string, response *http.Respons
 		return nil, nil, err
 	}
 	defer body.Close()
-	buffered, baseURL, playlist, err := sniffHTTPMedia(body, response, mediaURL)
+	buffered, baseURL, playlist, err := sniffHTTPMedia(body, mediaURL)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -301,8 +313,15 @@ func spoolHTTPMedia(ctx context.Context, mediaURL string, response *http.Respons
 	return spoolMedia(ctx, buffered, mediaTempPattern)
 }
 
-func sniffHTTPMedia(body *mediaBody, response *http.Response, mediaURL string) (io.Reader, *url.URL, bool, error) {
-	baseURL, err := m3u8ResponseURL(response, mediaURL)
+func (body *mediaBody) baseURL(mediaURL string) (*url.URL, error) {
+	if body.responseURL != nil {
+		return body.responseURL, nil
+	}
+	return url.Parse(mediaURL)
+}
+
+func sniffHTTPMedia(body *mediaBody, mediaURL string) (io.Reader, *url.URL, bool, error) {
+	baseURL, err := body.baseURL(mediaURL)
 	if err != nil {
 		return nil, nil, false, err
 	}

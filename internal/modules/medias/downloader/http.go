@@ -16,6 +16,8 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 )
 
+const maxInMemoryMediaSize int64 = 16 << 20
+
 func NewRetryCaller(maxAttempts int, startDelay, maxDelay time.Duration) *httpclient.RetryCaller {
 	return &httpclient.RetryCaller{
 		Caller:       httpclient.DefaultHTTPCaller,
@@ -94,7 +96,7 @@ func FetchBytesFromURL(media string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readHTTPMediaBytes(ctx, media, response, MaxBigVideoSize, maxM3U8PlaylistSize)
+	return readHTTPMediaBytes(ctx, media, response, maxInMemoryMediaSize, maxM3U8PlaylistSize)
 }
 
 func readHTTPMediaBytes(ctx context.Context, media string, response *http.Response, limit, playlistLimit int64) ([]byte, error) {
@@ -103,7 +105,7 @@ func readHTTPMediaBytes(ctx context.Context, media string, response *http.Respon
 		return nil, err
 	}
 	defer body.Close()
-	buffered, baseURL, playlist, err := sniffHTTPMedia(body, response, media)
+	buffered, baseURL, playlist, err := sniffHTTPMedia(body, media)
 	if err != nil {
 		return nil, err
 	}
@@ -126,13 +128,7 @@ func readHTTPMediaBytes(ctx context.Context, media string, response *http.Respon
 	return data, nil
 }
 
-type FetchInfo struct {
-	Body        []byte
-	StatusCode  int
-	ContentType string
-}
-
-type AnubisSolver func(mediaURL string, client *http.Client) ([]byte, error)
+type AnubisSolver func(mediaURL string, client *http.Client) (*http.Response, error)
 
 func isAnubisChallenge(body []byte) bool {
 	if len(body) > 500 {
@@ -177,14 +173,16 @@ func FetchWithClientAndResponse(mediaURL string, client *http.Client, anubisSolv
 
 	if isAnubisChallenge(body) {
 		if anubisSolver != nil {
-			solvedBody, solveErr := anubisSolver(mediaURL, client)
+			solved, solveErr := anubisSolver(mediaURL, client)
 			if solveErr != nil {
 				return nil, nil, solveErr
 			}
-			return solvedBody, &http.Response{
-				StatusCode: http.StatusOK,
-				Request:    req,
-			}, nil
+			if solved == nil || solved.Body == nil {
+				return nil, nil, fmt.Errorf("missing media response body")
+			}
+			defer solved.Body.Close()
+			solvedBody, err := io.ReadAll(solved.Body)
+			return solvedBody, solved, err
 		}
 		return nil, nil, fmt.Errorf("received Anubis challenge page for %s", mediaURL)
 	}

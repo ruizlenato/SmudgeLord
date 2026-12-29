@@ -345,24 +345,5 @@ func solveAnubisChallengeForURL(challengeURL string, client *http.Client) (*http
 }
 
 func (h *Handler) anubisSolver() downloader.AnubisSolver {
-	return func(mediaURL string, c *http.Client) ([]byte, error) {
-		fetchInfo, err := solveAnubisMediaForURL(mediaURL, c)
-		if err != nil {
-			return nil, err
-		}
-		return fetchInfo.Body, nil
-	}
-}
-
-func solveAnubisMediaForURL(mediaURL string, client *http.Client) (*downloader.FetchInfo, error) {
-	body, statusCode, contentType, _, err := solveAnubisCore(mediaURL, client)
-	if err != nil {
-		return nil, err
-	}
-
-	return &downloader.FetchInfo{
-		Body:        body,
-		StatusCode:  statusCode,
-		ContentType: contentType,
-	}, nil
+	return solveAnubisChallengeForURL
 }
