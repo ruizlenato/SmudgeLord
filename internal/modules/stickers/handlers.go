@@ -45,8 +45,9 @@ const (
 )
 
 var (
-	packSyncMu   sync.Mutex
-	packSyncedAt = make(map[int64]time.Time)
+	packSyncMu        sync.Mutex
+	packSyncedAt      = make(map[int64]time.Time)
+	stickerHTTPClient = &http.Client{Timeout: 30 * time.Second}
 )
 
 func ensureConversationManager(b *gotgbot.Bot) *conversation.Manager {
@@ -412,7 +413,7 @@ func prepareStickerUpload(b *gotgbot.Bot, userID int64, fileID, stickerType, sti
 	if err != nil || file.FilePath == "" {
 		return "", fmt.Errorf("get file metadata: %w", err)
 	}
-	resp, err := http.Get(b.BotClient.FileURL(b.Token, file.FilePath, nil))
+	resp, err := stickerHTTPClient.Get(b.BotClient.FileURL(b.Token, file.FilePath, nil))
 	if err != nil {
 		return "", fmt.Errorf("download source file: %w", err)
 	}
@@ -512,7 +513,7 @@ func myPacksHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("sticker-no-packs"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}})
 		return nil
 	}
-	nameTitle := getDisplayName(ctx.EffectiveUser.FirstName, ctx.EffectiveUser.Username)
+	nameTitle := utils.EscapeHTML(getDisplayName(ctx.EffectiveUser.FirstName, ctx.EffectiveUser.Username))
 	var text strings.Builder
 	text.WriteString(i18n("sticker-mypacks-header", map[string]any{"userName": nameTitle}))
 	text.WriteString("\n")
@@ -521,7 +522,7 @@ func myPacksHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		if pack.IsDefault {
 			mark = " ✓"
 		}
-		fmt.Fprintf(&text, "\n%d - <a href='t.me/addstickers/%s'>%s</a>%s", i+1, pack.PackName, pack.Title, mark)
+		fmt.Fprintf(&text, "\n%d - <a href='t.me/addstickers/%s'>%s</a>%s", i+1, pack.PackName, utils.EscapeHTML(pack.Title), mark)
 	}
 	_, _ = b.SendMessage(ctx.EffectiveChat.Id, text.String(), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}, ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}})
 	return nil
@@ -543,7 +544,7 @@ func switchHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("sticker-no-packs"), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
 		return nil
 	}
-	nameTitle := getDisplayName(ctx.EffectiveUser.FirstName, ctx.EffectiveUser.Username)
+	nameTitle := utils.EscapeHTML(getDisplayName(ctx.EffectiveUser.FirstName, ctx.EffectiveUser.Username))
 	list, buttons := buildSwitchPackList(valid, ctx.EffectiveUser.Id, i18n)
 	_, _ = b.SendMessage(ctx.EffectiveChat.Id, i18n("sticker-switch-header", map[string]any{"userName": nameTitle})+"\n"+list, &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, LinkPreviewOptions: &gotgbot.LinkPreviewOptions{IsDisabled: true}, ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: buttons}, ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}})
 	return nil
@@ -617,11 +618,11 @@ func delPackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	var text strings.Builder
-	text.WriteString(i18n("sticker-delpack-header", map[string]any{"userName": getDisplayName(ctx.EffectiveUser.FirstName, ctx.EffectiveUser.Username)}))
+	text.WriteString(i18n("sticker-delpack-header", map[string]any{"userName": utils.EscapeHTML(getDisplayName(ctx.EffectiveUser.FirstName, ctx.EffectiveUser.Username))}))
 	text.WriteString("\n")
 	buttons := make([][]gotgbot.InlineKeyboardButton, 0, len(valid))
 	for i, pack := range valid {
-		fmt.Fprintf(&text, "\n%d - %s", i+1, pack.Title)
+		fmt.Fprintf(&text, "\n%d - %s", i+1, utils.EscapeHTML(pack.Title))
 		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: fmt.Sprintf("%d", i+1), CallbackData: fmt.Sprintf("dpSel %d %d", ctx.EffectiveUser.Id, pack.ID)}})
 	}
 	_, _ = b.SendMessage(ctx.EffectiveChat.Id, text.String(), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML, ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: buttons}, ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId}})
@@ -661,7 +662,7 @@ func delPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	chat := ctx.CallbackQuery.Message.GetChat()
 	msgID := ctx.CallbackQuery.Message.GetMessageId()
 	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
-		Text:      i18n("sticker-delpack-confirm", map[string]any{"packTitle": packTitle}),
+		Text:      i18n("sticker-delpack-confirm", map[string]any{"packTitle": utils.EscapeHTML(packTitle)}),
 		ChatId:    chat.Id,
 		MessageId: msgID,
 		ParseMode: gotgbot.ParseModeHTML,
@@ -738,11 +739,11 @@ func delPackCancelCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	var text strings.Builder
-	text.WriteString(i18n("sticker-delpack-header", map[string]any{"userName": getDisplayName(ctx.CallbackQuery.From.FirstName, ctx.CallbackQuery.From.Username)}))
+	text.WriteString(i18n("sticker-delpack-header", map[string]any{"userName": utils.EscapeHTML(getDisplayName(ctx.CallbackQuery.From.FirstName, ctx.CallbackQuery.From.Username))}))
 	text.WriteString("\n")
 	buttons := make([][]gotgbot.InlineKeyboardButton, 0, len(valid))
 	for i, pack := range valid {
-		fmt.Fprintf(&text, "\n%d - %s", i+1, pack.Title)
+		fmt.Fprintf(&text, "\n%d - %s", i+1, utils.EscapeHTML(pack.Title))
 		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: fmt.Sprintf("%d", i+1), CallbackData: fmt.Sprintf("dpSel %d %d", ownerID, pack.ID)}})
 	}
 	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{Text: text.String(), ChatId: chat.Id, MessageId: msgID, ParseMode: gotgbot.ParseModeHTML, ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: buttons}})
@@ -800,7 +801,7 @@ func showKangPackSelection(b *gotgbot.Bot, ctx *ext.Context, packs []StickerPack
 		return nil
 	}
 	i18n := localization.Get(ctx)
-	nameTitle := getDisplayName(ctx.EffectiveUser.FirstName, ctx.EffectiveUser.Username)
+	nameTitle := utils.EscapeHTML(getDisplayName(ctx.EffectiveUser.FirstName, ctx.EffectiveUser.Username))
 	var text strings.Builder
 	text.WriteString(i18n("sticker-select-pack", map[string]any{"userName": nameTitle}))
 	text.WriteString("\n")
@@ -828,10 +829,10 @@ func showKangPackSelection(b *gotgbot.Bot, ctx *ext.Context, packs []StickerPack
 			continue
 		}
 		if len(set.Stickers) >= 120 {
-			fmt.Fprintf(&text, "\nX - <a href='t.me/addstickers/%s'>%s</a> <b>%s</b>", pack.PackName, set.Title, i18n("sticker-pack-full-mark"))
+			fmt.Fprintf(&text, "\nX - <a href='t.me/addstickers/%s'>%s</a> <b>%s</b>", pack.PackName, utils.EscapeHTML(set.Title), i18n("sticker-pack-full-mark"))
 			continue
 		}
-		fmt.Fprintf(&text, "\n%d - <a href='t.me/addstickers/%s'>%s</a>", i+1, pack.PackName, set.Title)
+		fmt.Fprintf(&text, "\n%d - <a href='t.me/addstickers/%s'>%s</a>", i+1, pack.PackName, utils.EscapeHTML(set.Title))
 		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{Text: fmt.Sprintf("%d", i+1), CallbackData: fmt.Sprintf("kangPack %d %d", ctx.EffectiveMessage.MessageId, pack.ID)}})
 	}
 	kd := KangData{StickerAction: stickerAction, StickerType: stickerType, FileID: fileID, Emoji: extractEmojis(ctx.EffectiveMessage.GetText(), ctx.EffectiveMessage.ReplyToMessage.Sticker)[0]}
@@ -955,7 +956,7 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 			if payload, err := json.Marshal(kd); err == nil {
 				_ = cache.SetCache(fmt.Sprintf("kangFull:%d:%d", target.UserID, target.MessageID), string(payload), 5*time.Minute)
 			}
-			_, _ = b.SendMessage(target.ChatID, i18n("sticker-pack-full", map[string]any{"packName": set.Title, "stickerCount": len(set.Stickers)}), &gotgbot.SendMessageOpts{
+			_, _ = b.SendMessage(target.ChatID, i18n("sticker-pack-full", map[string]any{"packName": utils.EscapeHTML(set.Title), "stickerCount": len(set.Stickers)}), &gotgbot.SendMessageOpts{
 				ParseMode: gotgbot.ParseModeHTML,
 				ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{
 					Text: i18n("sticker-create-new-pack-button"), CallbackData: fmt.Sprintf("createNewPack %d", target.MessageID),
@@ -976,7 +977,7 @@ func processKangIntoPack(b *gotgbot.Bot, i18n func(string, ...map[string]any) st
 			return nil
 		}
 	}
-	text := i18n("sticker-stoled", map[string]any{"emoji": emoji})
+	text := i18n("sticker-stoled", map[string]any{"emoji": utils.EscapeHTML(emoji)})
 	markup := gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{
 		Text: i18n("sticker-stoled-button"), Url: "https://t.me/addstickers/" + pack.PackName,
 	}}}}
@@ -1066,11 +1067,14 @@ func createNewPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		answerKangErrorCallback(b, ctx.CallbackQuery.Id, userID, i18n, "Couldn't create sticker set from callback", err)
 		return nil
 	}
+	if err := createPack(userID, packName); err != nil {
+		slog.Error("Couldn't save pack to database", "error", err)
+	}
 	_ = cache.DeleteCache(cacheKey)
 	chat := ctx.CallbackQuery.Message.GetChat()
 	msg := ctx.CallbackQuery.Message.GetMessageId()
 	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
-		Text:      i18n("sticker-pack-created", map[string]any{"packTitle": packTitle, "packNum": count + 1}),
+		Text:      i18n("sticker-pack-created", map[string]any{"packTitle": utils.EscapeHTML(packTitle), "packNum": count + 1}),
 		ChatId:    chat.Id,
 		MessageId: msg,
 		ParseMode: gotgbot.ParseModeHTML,
@@ -1194,14 +1198,14 @@ func buildSwitchPackList(packs []ValidatedPack, userID int64, i18n func(string, 
 
 	for _, pack := range packs {
 		if pack.StickerCount >= 120 {
-			fmt.Fprintf(&text, "\nX — %s <b>%s</b>", pack.Title, i18n("sticker-pack-full-mark"))
+			fmt.Fprintf(&text, "\nX — %s <b>%s</b>", utils.EscapeHTML(pack.Title), i18n("sticker-pack-full-mark"))
 			continue
 		}
 		defaultMark := ""
 		if pack.IsDefault {
 			defaultMark = " ✓"
 		}
-		fmt.Fprintf(&text, "\n%d — %s%s", buttonIndex, pack.Title, defaultMark)
+		fmt.Fprintf(&text, "\n%d — %s%s", buttonIndex, utils.EscapeHTML(pack.Title), defaultMark)
 		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{
 			Text:         fmt.Sprintf("%d", buttonIndex),
 			CallbackData: fmt.Sprintf("switchPack %d %d", userID, pack.ID),
@@ -1231,7 +1235,7 @@ func getStickerHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		sendKangErrorMessage(b, msg.Chat.Id, msg.MessageId, msg.From.Id, localization.Get(ctx), "Couldn't get file", err)
 		return nil
 	}
-	resp, err := http.Get(b.BotClient.FileURL(b.Token, file.FilePath, nil))
+	resp, err := stickerHTTPClient.Get(b.BotClient.FileURL(b.Token, file.FilePath, nil))
 	if err != nil {
 		sendKangErrorMessage(b, msg.Chat.Id, msg.MessageId, msg.From.Id, localization.Get(ctx), "Couldn't download file", err)
 		return nil
@@ -1248,7 +1252,7 @@ func getStickerHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 			filename = fmt.Sprintf("%s.gif", filename[:len(filename)-4])
 		}
 	}
-	caption := fmt.Sprintf("<b>Emoji: %s</b>\n<b>ID:</b> <code>%s</code>", replySticker.Emoji, replySticker.FileId)
+	caption := fmt.Sprintf("<b>Emoji: %s</b>\n<b>ID:</b> <code>%s</code>", utils.EscapeHTML(replySticker.Emoji), utils.EscapeHTML(replySticker.FileId))
 	_, _ = b.SendDocument(msg.Chat.Id, gotgbot.InputFileByReader(filename, bytes.NewReader(body)), &gotgbot.SendDocumentOpts{
 		Caption:   caption,
 		ParseMode: gotgbot.ParseModeHTML,
