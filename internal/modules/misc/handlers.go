@@ -16,7 +16,6 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext/handlers/filters/callbackquery"
 
-	"github.com/ruizlenato/smudgelord/internal/database"
 	"github.com/ruizlenato/smudgelord/internal/localization"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -255,8 +254,9 @@ func weatherHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	buttons := make([][]gotgbot.InlineKeyboardButton, 0, len(database.AvailableLocales))
-	for i := 0; i < len(weatherSearchData.Location.Address) && i < 5; i++ {
+	limit := min(len(weatherSearchData.Location.Address), len(weatherSearchData.Location.Latitude), len(weatherSearchData.Location.Longitude), 5)
+	buttons := make([][]gotgbot.InlineKeyboardButton, 0, limit)
+	for i := 0; i < limit; i++ {
 		buttons = append(buttons, []gotgbot.InlineKeyboardButton{{
 			Text:         weatherSearchData.Location.Address[i],
 			CallbackData: fmt.Sprintf("_weather|%f|%f", weatherSearchData.Location.Latitude[i], weatherSearchData.Location.Longitude[i]),
@@ -357,8 +357,9 @@ func weatherInlineQuery(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	results := make([]gotgbot.InlineQueryResult, 0, 5)
-	for i := 0; i < len(weatherSearchData.Location.Address) && i < 5; i++ {
+	limit := min(len(weatherSearchData.Location.Address), len(weatherSearchData.Location.Latitude), len(weatherSearchData.Location.Longitude), 5)
+	results := make([]gotgbot.InlineQueryResult, 0, limit)
+	for i := 0; i < limit; i++ {
 		res := gotgbot.InlineQueryResultArticle{
 			Id:    fmt.Sprintf("weather-%f,%f", weatherSearchData.Location.Latitude[i], weatherSearchData.Location.Longitude[i]),
 			Title: weatherSearchData.Location.Address[i],
