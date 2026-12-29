@@ -2,6 +2,7 @@ package downloader
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -107,4 +108,58 @@ func (g *CleanupGroup) Close() {
 	for i := len(callbacks) - 1; i >= 0; i-- {
 		callbacks[i]()
 	}
+}
+
+type CollectionPolicy uint8
+
+const (
+	RequireComplete CollectionPolicy = iota
+	AllowPartial
+)
+
+type MediaCollection struct {
+	Medias     []gotgbot.InputMedia
+	Cleanup    func()
+	Incomplete bool
+	Failures   []MediaResult
+	Err        error
+}
+
+func CollectMediaResults(results []MediaResult, policy CollectionPolicy) MediaCollection {
+	return CollectMediaResultsContext(lifecycle.ShutdownContext(), results, policy)
+}
+
+func CollectMediaResultsContext(ctx context.Context, results []MediaResult, policy CollectionPolicy) MediaCollection {
+	var kept, discarded CleanupGroup
+	var failures []error
+	collection := MediaCollection{Cleanup: kept.Close}
+	for _, result := range results {
+		if result.Err == nil && result.Media != nil {
+			kept.Add(result.Cleanup)
+			collection.Medias = append(collection.Medias, result.Media)
+			continue
+		}
+		discarded.Add(result.Cleanup)
+		if result.Err == nil {
+			continue
+		}
+		collection.Failures = append(collection.Failures, MediaResult{Index: result.Index, Err: result.Err})
+		failures = append(failures, result.Err)
+		if _, diskFull := errors.AsType[*DiskSpaceError](result.Err); diskFull || errors.Is(result.Err, context.Canceled) {
+			collection.Err = result.Err
+		}
+	}
+	discarded.Close()
+	if ctx.Err() != nil {
+		collection.Err = ctx.Err()
+	}
+	collection.Incomplete = len(failures) > 0 || collection.Err != nil
+	if collection.Err != nil || policy == RequireComplete && collection.Incomplete || len(collection.Medias) == 0 {
+		kept.Close()
+		collection.Medias = nil
+		if collection.Err == nil {
+			collection.Err = errors.Join(failures...)
+		}
+	}
+	return collection
 }
