@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -24,6 +23,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
+
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
@@ -969,7 +969,8 @@ func (h *Handler) downloadThumbnail(thumbnailURL, referer, filename string) (got
 }
 
 func (h *Handler) fetchStreamWithReferer(url, referer string) (io.ReadCloser, func(), error) {
-	req, err := http.NewRequest("GET", url, nil)
+	ctx := lifecycle.ShutdownContext()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1001,38 +1002,9 @@ func (h *Handler) fetchStreamWithReferer(url, referer string) (io.ReadCloser, fu
 	if err != nil {
 		return nil, nil, err
 	}
-	if resp == nil || resp.Body == nil {
-		return nil, nil, fmt.Errorf("empty response body")
+	file, cleanup, err := downloader.SpoolMediaResponse(ctx, url, resp)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	cleanup := func() {
-		_ = resp.Body.Close()
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		cleanup()
-		return nil, nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
-	if strings.Contains(contentType, "application/vnd.apple.mpegurl") || strings.HasSuffix(strings.ToLower(url), ".m3u8") {
-		bodyBytes, readErr := io.ReadAll(resp.Body)
-		cleanup()
-		if readErr != nil {
-			return nil, nil, readErr
-		}
-
-		tmpFile, err := downloader.DownloadM3U8(bytes.NewReader(bodyBytes), resp.Request.URL, nil, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		cleanupTmp := func() {
-			_ = tmpFile.Close()
-			_ = os.Remove(tmpFile.Name())
-		}
-		return tmpFile, cleanupTmp, nil
-	}
-
-	return downloader.SpoolToTempFile(resp.Body)
+	return file, cleanup, nil
 }

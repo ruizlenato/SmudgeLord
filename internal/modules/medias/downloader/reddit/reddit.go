@@ -516,17 +516,10 @@ func downloadAudio(playlistURL string, client *http.Client, anubisSolver downloa
 		return "", nil, fmt.Errorf("empty playlist URL")
 	}
 
-	body, resp, err := downloader.FetchWithClientAndResponse(playlistURL, client, anubisSolver)
+	body, baseURL, err := downloader.FetchM3U8Playlist(playlistURL, client, anubisSolver)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to fetch audio playlist: %w", err)
 	}
-	var baseURL *url.URL
-	if resp != nil && resp.Request != nil && resp.Request.URL != nil {
-		baseURL = resp.Request.URL
-	} else {
-		baseURL, _ = url.Parse(playlistURL)
-	}
-
 	playlist, listType, err := m3u8.DecodeFrom(bytes.NewReader(body), true)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to decode audio playlist: %w", err)

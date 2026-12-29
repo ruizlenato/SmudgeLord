@@ -2,13 +2,11 @@
 package downloader
 
 import (
-	"bytes"
-	"errors"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -36,57 +34,33 @@ func LongRetryCaller() *httpclient.RetryCaller {
 	return NewRetryCaller(3, 5*time.Second, 10*time.Second)
 }
 
-func fetchURLResponse(media string) ([]byte, *http.Response, error) {
-	retryCaller := DefaultRetryCaller()
-	response, err := retryCaller.RequestContext(lifecycle.ShutdownContext(), media, httpclient.RequestParams{
-		Method:  "GET",
-		Headers: GenericHeaders,
-		Cookies: map[string]string{
-			"use_hls":               "on",
-			"hide_hls_notification": "on",
-		},
-	})
-	if err != nil || response == nil {
-		return nil, nil, errors.New("get error")
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		response.Body.Close()
-		return nil, nil, fmt.Errorf("unexpected status %d fetching %s", response.StatusCode, media)
-	}
-
-	bodyBytes, err := io.ReadAll(response.Body)
+func FetchURLStreamResponse(media string) (io.ReadCloser, *http.Response, error) {
+	ctx := lifecycle.ShutdownContext()
+	response, err := requestURLStream(ctx, media)
 	if err != nil {
-		response.Body.Close()
 		return nil, nil, err
 	}
-
-	return bodyBytes, response, nil
+	body, err := openMediaResponse(ctx, media, response, MaxBigVideoSize, nil, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := CheckDiskSpace(response.ContentLength); err != nil {
+		body.Close()
+		return nil, nil, err
+	}
+	response.Body = body
+	return body, response, nil
 }
 
-func FetchURLStreamResponse(media string) (io.ReadCloser, *http.Response, error) {
-	retryCaller := DefaultRetryCaller()
-	response, err := retryCaller.RequestContext(lifecycle.ShutdownContext(), media, httpclient.RequestParams{
-		Method:  "GET",
+func requestURLStream(ctx context.Context, media string) (*http.Response, error) {
+	return DefaultRetryCaller().RequestContext(ctx, media, httpclient.RequestParams{
+		Method:  http.MethodGet,
 		Headers: GenericHeaders,
 		Cookies: map[string]string{
 			"use_hls":               "on",
 			"hide_hls_notification": "on",
 		},
 	})
-	if err != nil || response == nil {
-		return nil, nil, errors.New("get error")
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		response.Body.Close()
-		return nil, nil, fmt.Errorf("unexpected status %d fetching %s", response.StatusCode, media)
-	}
-
-	if err := CheckDiskSpace(response.ContentLength); err != nil {
-		response.Body.Close()
-		return nil, nil, err
-	}
-
-	return response.Body, response, nil
 }
 
 func FetchSizeFromURL(mediaURL string) (int64, error) {
@@ -115,32 +89,41 @@ func FetchSizeFromURL(mediaURL string) (int64, error) {
 }
 
 func FetchBytesFromURL(media string) ([]byte, error) {
-	bodyBytes, response, err := fetchURLResponse(media)
+	ctx := lifecycle.ShutdownContext()
+	response, err := requestURLStream(ctx, media)
 	if err != nil {
 		return nil, err
 	}
-	response.Body.Close()
+	return readHTTPMediaBytes(ctx, media, response, MaxBigVideoSize, maxM3U8PlaylistSize)
+}
 
-	if hasM3U8Header(bodyBytes) {
-		baseURL, err := m3u8ResponseURL(response, media)
-		if err != nil {
-			return nil, err
-		}
-		tmpFile, err := DownloadM3U8(bytes.NewReader(bodyBytes), baseURL, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		defer os.Remove(tmpFile.Name())
-		defer tmpFile.Close()
-
-		newBytes, err := io.ReadAll(tmpFile)
-		if err != nil {
-			return nil, err
-		}
-		return newBytes, nil
+func readHTTPMediaBytes(ctx context.Context, media string, response *http.Response, limit, playlistLimit int64) ([]byte, error) {
+	body, err := openMediaResponse(ctx, media, response, limit, nil, nil)
+	if err != nil {
+		return nil, err
 	}
-
-	return bodyBytes, nil
+	defer body.Close()
+	buffered, baseURL, playlist, err := sniffHTTPMedia(body, response, media)
+	if err != nil {
+		return nil, err
+	}
+	if !playlist {
+		data, err := io.ReadAll(buffered)
+		if err != nil {
+			return nil, err
+		}
+		return data, nil
+	}
+	file, cleanup, err := spoolHTTPPlaylist(ctx, buffered, body, baseURL, nil, nil, limit, playlistLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	data, err := io.ReadAll(limitMedia(ctx, file, limit))
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 type FetchInfo struct {

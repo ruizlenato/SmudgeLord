@@ -2,6 +2,7 @@
 package youtube
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/config"
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
 )
@@ -220,7 +222,8 @@ func isNonRetryableStreamError(err error) bool {
 		return false
 	}
 	var diskErr *downloader.DiskSpaceError
-	if errors.As(err, &diskErr) {
+	var sizeErr *downloader.FileTooLargeError
+	if errors.As(err, &diskErr) || errors.As(err, &sizeErr) || errors.Is(err, context.Canceled) {
 		return true
 	}
 	var statusErr youtubedl.ErrUnexpectedStatusCode
@@ -237,6 +240,9 @@ func downloadStreamToFile(youtubeClient *youtubedl.Client, video *youtubedl.Vide
 	}
 
 	if format.ContentLength > 0 {
+		if format.ContentLength > downloader.MaxBigVideoSize {
+			return nil, nil, downloader.NewFileTooLargeError(format.ContentLength, downloader.MaxBigVideoSize)
+		}
 		if err := downloader.CheckDiskSpace(format.ContentLength); err != nil {
 			return nil, nil, err
 		}
@@ -244,22 +250,22 @@ func downloadStreamToFile(youtubeClient *youtubedl.Client, video *youtubedl.Vide
 
 	var lastErr error
 	delay := retryDelay
+	ctx := lifecycle.ShutdownContext()
 	for attempt := 0; attempt < maxStreamRetries; attempt++ {
-		stream, size, err := youtubeClient.GetStream(video, format)
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		attemptCtx, cancel := context.WithCancel(ctx)
+		stream, size, err := youtubeClient.GetStreamContext(attemptCtx, video, format)
 		if err == nil {
-			if size > 0 {
-				if diskErr := downloader.CheckDiskSpace(size); diskErr != nil {
-					stream.Close()
-					return nil, nil, diskErr
-				}
-			}
-
-			file, cleanup, spoolErr := downloader.SpoolToTempFile(stream)
+			file, cleanup, spoolErr := downloader.SpoolMediaStream(attemptCtx, stream, size)
 			if spoolErr == nil {
+				cancel()
 				return file, cleanup, nil
 			}
 			err = spoolErr
 		}
+		cancel()
 
 		lastErr = err
 		if isNonRetryableStreamError(err) {
@@ -267,7 +273,13 @@ func downloadStreamToFile(youtubeClient *youtubedl.Client, video *youtubedl.Vide
 		}
 
 		if attempt < maxStreamRetries-1 {
-			time.Sleep(delay)
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, nil, ctx.Err()
+			case <-timer.C:
+			}
 			delay *= 2
 			if delay > maxRetryDelay {
 				delay = maxRetryDelay

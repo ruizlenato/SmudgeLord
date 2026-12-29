@@ -19,6 +19,7 @@ import (
 
 	"github.com/ruizlenato/youtubedl"
 
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 )
 
@@ -508,7 +509,7 @@ func downloadInvidiousFormat(video *youtubedl.Video, format *youtubedl.Format) (
 	if err == nil {
 		return file, cleanup, nil
 	}
-	if isInvidiousDiskSpaceError(err) {
+	if isTerminalInvidiousStreamError(err) {
 		return nil, nil, err
 	}
 
@@ -517,7 +518,7 @@ func downloadInvidiousFormat(video *youtubedl.Video, format *youtubedl.Format) (
 		if fallbackErr == nil {
 			return fallbackFile, fallbackCleanup, nil
 		}
-		if isInvidiousDiskSpaceError(fallbackErr) {
+		if isTerminalInvidiousStreamError(fallbackErr) {
 			return nil, nil, fallbackErr
 		}
 		err = fallbackErr
@@ -533,7 +534,7 @@ func tryInvidiousStreamURLs(streamURLs []string, contentLength int64) (*os.File,
 		if err == nil {
 			return file, cleanup, nil
 		}
-		if isInvidiousDiskSpaceError(err) {
+		if isTerminalInvidiousStreamError(err) {
 			return nil, nil, err
 		}
 		lastErr = err
@@ -542,7 +543,7 @@ func tryInvidiousStreamURLs(streamURLs []string, contentLength int64) (*os.File,
 		if err == nil {
 			return file, cleanup, nil
 		}
-		if isInvidiousDiskSpaceError(err) {
+		if isTerminalInvidiousStreamError(err) {
 			return nil, nil, err
 		}
 		lastErr = err
@@ -555,8 +556,16 @@ func tryInvidiousStreamURLs(streamURLs []string, contentLength int64) (*os.File,
 }
 
 func downloadInvidiousRanged(streamURL string, contentLength int64) (*os.File, func(), error) {
+	ctx, cancel := context.WithCancel(lifecycle.ShutdownContext())
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	if contentLength <= 0 {
 		return nil, nil, errInvidiousRangeUnsupported
+	}
+	if contentLength > downloader.MaxBigVideoSize {
+		return nil, nil, downloader.NewFileTooLargeError(contentLength, downloader.MaxBigVideoSize)
 	}
 
 	if err := downloader.CheckDiskSpace(contentLength); err != nil {
@@ -572,9 +581,6 @@ func downloadInvidiousRanged(streamURL string, contentLength int64) (*os.File, f
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpFile.Name())
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	chunkCount := (contentLength + invidiousChunkSize - 1) / invidiousChunkSize
 	var (
@@ -634,6 +640,10 @@ func downloadInvidiousRanged(streamURL string, contentLength int64) (*os.File, f
 		cleanup()
 		return nil, nil, firstErr
 	}
+	if err := ctx.Err(); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
 
 	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
 		cleanup()
@@ -661,7 +671,13 @@ func fetchInvidiousRange(ctx context.Context, streamURL string, from, to int64) 
 		}
 
 		if attempt < invidiousChunkRetries-1 {
-			time.Sleep(invidiousChunkRetryDelay)
+			timer := time.NewTimer(invidiousChunkRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
 		}
 	}
 
@@ -691,12 +707,17 @@ func fetchInvidiousRangeOnce(ctx context.Context, streamURL string, from, to int
 		return nil, fmt.Errorf("unexpected status %d", response.StatusCode)
 	}
 
-	return io.ReadAll(io.LimitReader(response.Body, to-from+1))
+	expected := to - from + 1
+	if response.ContentLength > expected {
+		return nil, fmt.Errorf("chunk %d-%d has invalid Content-Length: %d", from, to, response.ContentLength)
+	}
+	return io.ReadAll(io.LimitReader(response.Body, expected+1))
 }
 
-func isInvidiousDiskSpaceError(err error) bool {
+func isTerminalInvidiousStreamError(err error) bool {
 	var diskErr *downloader.DiskSpaceError
-	return errors.As(err, &diskErr)
+	var sizeErr *downloader.FileTooLargeError
+	return errors.As(err, &diskErr) || errors.As(err, &sizeErr) || errors.Is(err, context.Canceled)
 }
 
 func invidiousFallbackStreamURLs(video *youtubedl.Video, format *youtubedl.Format) []string {

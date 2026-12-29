@@ -18,6 +18,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
 	"github.com/ruizlenato/smudgelord/internal/httpclient"
+
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/utils"
@@ -634,25 +635,18 @@ func buildCaption(title, description string) string {
 }
 
 func downloadToTempFile(mediaURL string) (*os.File, func(), error) {
+	ctx := lifecycle.ShutdownContext()
 	headers := downloader.CloneHeaders(downloader.GenericHeaders)
 	headers["User-Agent"] = userAgent
 
-	response, err := downloader.DefaultRetryCaller().Request(mediaURL, httpclient.RequestParams{
+	response, err := downloader.DefaultRetryCaller().RequestContext(ctx, mediaURL, httpclient.RequestParams{
 		Method:  "GET",
 		Headers: headers,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	if response.StatusCode != http.StatusOK {
-		response.Body.Close()
-		return nil, nil, fmt.Errorf("HTTP %d", response.StatusCode)
-	}
-	if err := downloader.CheckDiskSpace(response.ContentLength); err != nil {
-		response.Body.Close()
-		return nil, nil, err
-	}
-	return downloader.SpoolToTempFile(response.Body)
+	return downloader.SpoolMediaResponse(ctx, mediaURL, response)
 }
 
 func downloadPhotoCarousel(photoURLs []string, id, logContext string) ([]gotgbot.InputMedia, bool, func()) {
