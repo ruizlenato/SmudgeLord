@@ -11,8 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/PaulSonOfLars/gotgbot/v2"
-	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -251,152 +249,67 @@ func Close() {
 	}
 }
 
-func SaveUsers(_ *gotgbot.Bot, ctx *ext.Context) error {
-	if ctx == nil || ctx.Update == nil {
-		return nil
+func UserMatchesUsername(userID int64, rawUsername string) bool {
+	username := FormatUsername(rawUsername)
+	knownEntitiesMu.RLock()
+	cachedUsername, cached := knownUsers[userID]
+	knownEntitiesMu.RUnlock()
+	if cached && cachedUsername == username {
+		return true
 	}
 
-	var chatID int64
-	var chatType *string
-	var sender *gotgbot.User
-
-	if update := ctx.Update; update.Message != nil {
-		chatID = update.Message.Chat.Id
-		tmpChatType := update.Message.Chat.Type
-		chatType = &tmpChatType
-		sender = update.Message.From
-	} else if update.CallbackQuery != nil {
-		tmpChatType := gotgbot.ChatTypePrivate
-		chatType = &tmpChatType
-		if update.CallbackQuery.Message != nil {
-			chat := update.CallbackQuery.Message.GetChat()
-			chatID = chat.Id
-			tmpChatType = chat.Type
-			chatType = &tmpChatType
-		}
-		sender = &update.CallbackQuery.From
-	} else if update.InlineQuery != nil {
-		tmpChatType := gotgbot.ChatTypePrivate
-		chatType = &tmpChatType
-		sender = &update.InlineQuery.From
-		chatID = sender.Id
-	} else {
-		return nil
+	var savedUsername sql.NullString
+	if err := DB.QueryRow("SELECT username FROM users WHERE id = ?", userID).Scan(&savedUsername); err != nil || savedUsername.String != username {
+		return false
 	}
-
-	if sender == nil {
-		return nil
-	}
-
-	if !ChatExists(chatID, chatType, sender.Username) {
-		slog.Debug(
-			"Chat does not exist in database, saving...",
-			"ChatID", chatID,
-			"ChatType", chatType,
-		)
-		if err := SaveChat(chatID, chatType, sender); err != nil {
-			slog.Error("Error saving chat", "error", err.Error())
-		}
-	}
-
-	return nil
+	knownEntitiesMu.Lock()
+	setBoundedCacheEntry(knownUsers, userID, username)
+	knownEntitiesMu.Unlock()
+	return true
 }
 
-func ChatExists(chatID int64, chatType *string, senderUsername string) bool {
-	if chatType == nil {
+func UpsertUser(userID int64, rawUsername, languageCode string) error {
+	query := `
+		INSERT INTO users (id, language, username) VALUES (?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET username = excluded.username
+	`
+	username := FormatUsername(rawUsername)
+	language := getValidLanguage(languageCode)
+	_, err := DB.Exec(query, userID, language, username)
+	if err == nil {
+		knownEntitiesMu.Lock()
+		setBoundedCacheEntry(knownUsers, userID, username)
+		knownEntitiesMu.Unlock()
+	}
+	return err
+}
+
+func GroupExists(chatID int64) bool {
+	knownEntitiesMu.RLock()
+	_, cached := knownChats[chatID]
+	knownEntitiesMu.RUnlock()
+	if cached {
 		return true
 	}
 
-	if chatID == 0 && *chatType != gotgbot.ChatTypePrivate {
-		return true
-	}
-
-	switch *chatType {
-	case gotgbot.ChatTypePrivate:
-		currentUsername := FormatUsername(senderUsername)
-
-		knownEntitiesMu.RLock()
-		cachedUsername, cached := knownUsers[chatID]
-		knownEntitiesMu.RUnlock()
-		if cached && cachedUsername == currentUsername {
-			return true
-		}
-
-		row := DB.QueryRow("SELECT username FROM users WHERE id = ?", chatID)
-		var savedUsername sql.NullString
-		err := row.Scan(&savedUsername)
-		if err != nil {
-			return false
-		}
-		if savedUsername.String == currentUsername {
-			knownEntitiesMu.Lock()
-			setBoundedCacheEntry(knownUsers, chatID, currentUsername)
-			knownEntitiesMu.Unlock()
-			return true
-		}
+	var id int64
+	if err := DB.QueryRow("SELECT id FROM chats WHERE id = ?", chatID).Scan(&id); err != nil {
 		return false
-	case gotgbot.ChatTypeGroup, gotgbot.ChatTypeSupergroup:
-		knownEntitiesMu.RLock()
-		_, cached := knownChats[chatID]
-		knownEntitiesMu.RUnlock()
-		if cached {
-			return true
-		}
+	}
+	knownEntitiesMu.Lock()
+	setBoundedCacheEntry(knownChats, chatID, struct{}{})
+	knownEntitiesMu.Unlock()
+	return true
+}
 
-		row := DB.QueryRow("SELECT id FROM chats WHERE id = ?", chatID)
-		var id int64
-		err := row.Scan(&id)
-		if err != nil {
-			return false
-		}
+func InsertGroup(chatID int64) error {
+	_, err := DB.Exec("INSERT OR IGNORE INTO chats (id) VALUES (?);", chatID)
+	if err == nil {
 		knownEntitiesMu.Lock()
 		setBoundedCacheEntry(knownChats, chatID, struct{}{})
 		knownEntitiesMu.Unlock()
-		return true
-	default:
-		return true
 	}
-}
-
-func SaveChat(chatID int64, chatType *string, sender *gotgbot.User) error {
-	if chatID == 0 {
-		return nil
-	}
-
-	if chatType == nil || sender == nil {
-		return nil
-	}
-
-	switch *chatType {
-	case gotgbot.ChatTypePrivate:
-		query := `
-			INSERT INTO users (id, language, username) VALUES (?, ?, ?)
-			ON CONFLICT(id) DO UPDATE SET username = excluded.username
-        `
-
-		username := FormatUsername(sender.Username)
-		language := getValidLanguage(sender.LanguageCode)
-
-		_, err := DB.Exec(query, chatID, language, username)
-		if err == nil {
-			knownEntitiesMu.Lock()
-			setBoundedCacheEntry(knownUsers, chatID, username)
-			knownEntitiesMu.Unlock()
-		}
-		return err
-	case gotgbot.ChatTypeGroup, gotgbot.ChatTypeSupergroup:
-		query := "INSERT OR IGNORE INTO chats (id) VALUES (?);"
-		_, err := DB.Exec(query, chatID)
-		if err == nil {
-			knownEntitiesMu.Lock()
-			setBoundedCacheEntry(knownChats, chatID, struct{}{})
-			knownEntitiesMu.Unlock()
-		}
-		return err
-	default:
-		return nil
-	}
-
+	return err
 }
 
 func FormatUsername(username string) string {

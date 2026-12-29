@@ -27,7 +27,7 @@ const (
 )
 
 func Load(dispatcher *ext.Dispatcher) {
-	// Runs in an earlier group than database.SaveUsers (group -1), so it can
+	// Runs in an earlier group than middleware.SaveUsers (group -1), so it can
 	// detect whether the invited user is brand new to the bot.
 	dispatcher.AddHandlerToGroup(handlers.NewCommand("start", captureReferral), -2)
 	dispatcher.AddHandler(handlers.NewCommand("referral", referralHandler))

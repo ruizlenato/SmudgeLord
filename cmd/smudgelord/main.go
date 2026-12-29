@@ -23,6 +23,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/database"
 	"github.com/ruizlenato/smudgelord/internal/database/cache"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
+	"github.com/ruizlenato/smudgelord/internal/middleware"
 	"github.com/ruizlenato/smudgelord/internal/modules"
 )
 
@@ -95,9 +96,9 @@ func main() {
 		},
 		MaxRoutines: ext.DefaultMaxRoutines,
 	})
-	dispatcher.AddHandlerToGroup(handlers.NewMessage(message.All, database.SaveUsers).SetAllowChannel(true), -1)
-	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.All, database.SaveUsers), -1)
-	dispatcher.AddHandlerToGroup(handlers.NewInlineQuery(inlinequery.All, database.SaveUsers), -1)
+	dispatcher.AddHandlerToGroup(handlers.NewMessage(message.All, middleware.SaveUsers).SetAllowChannel(true), -1)
+	dispatcher.AddHandlerToGroup(handlers.NewCallback(callbackquery.All, middleware.SaveUsers), -1)
+	dispatcher.AddHandlerToGroup(handlers.NewInlineQuery(inlinequery.All, middleware.SaveUsers), -1)
 
 	modules.RegisterHandlers(dispatcher)
 
