@@ -5,6 +5,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"time"
+
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 )
 
 func RetryWithBackoffContext[T any](
@@ -41,18 +43,8 @@ func RetryWithBackoffContext[T any](
 
 		delay := computeBackoffDelay(initialDelay, maxDelay, base, attempt)
 		delay = applyJitter(delay, maxDelay)
-		if delay <= 0 {
-			continue
-		}
-
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return result, ctx.Err()
-		case <-timer.C:
+		if waitErr := lifecycle.Wait(ctx, delay); waitErr != nil {
+			return result, waitErr
 		}
 	}
 
@@ -89,7 +81,7 @@ func RetryWithBackoff[T any](
 	base float64,
 ) (T, error) {
 	return RetryWithBackoffContext(
-		context.Background(),
+		lifecycle.ShutdownContext(),
 		func(context.Context) (T, error) { return fn() },
 		maxAttempts,
 		initialDelay,

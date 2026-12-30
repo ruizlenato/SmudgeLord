@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 )
 
 type HTTPCaller struct {
@@ -55,7 +57,7 @@ func NewHTTPClient(timeout time.Duration) *http.Client {
 }
 
 func (a HTTPCaller) Call(rawURL string, params RequestParams) (*http.Response, error) {
-	return a.CallContext(context.Background(), rawURL, params)
+	return a.CallContext(lifecycle.ShutdownContext(), rawURL, params)
 }
 
 func (a HTTPCaller) CallContext(ctx context.Context, rawURL string, params RequestParams) (*http.Response, error) {
@@ -247,7 +249,7 @@ func isIdempotentMethod(method string) bool {
 }
 
 func (r *RetryCaller) Request(rawURL string, params RequestParams) (*http.Response, error) {
-	return r.RequestContext(context.Background(), rawURL, params)
+	return r.RequestContext(lifecycle.ShutdownContext(), rawURL, params)
 }
 
 func (r *RetryCaller) RequestContext(ctx context.Context, rawURL string, params RequestParams) (*http.Response, error) {
@@ -283,7 +285,7 @@ func (r *RetryCaller) RequestContext(ctx context.Context, rawURL string, params 
 			if resp.Body != nil {
 				_ = resp.Body.Close()
 			}
-			if waitErr := sleepWithContext(ctx, wait); waitErr != nil {
+			if waitErr := lifecycle.Wait(ctx, wait); waitErr != nil {
 				return nil, waitErr
 			}
 			continue
@@ -302,26 +304,10 @@ func (r *RetryCaller) RequestContext(ctx context.Context, rawURL string, params 
 		}
 
 		wait := applyJitter(computeBackoffDelay(r.StartDelay, r.MaxDelay, r.ExponentBase, attempt), r.MaxDelay)
-		if waitErr := sleepWithContext(ctx, wait); waitErr != nil {
+		if waitErr := lifecycle.Wait(ctx, wait); waitErr != nil {
 			return nil, waitErr
 		}
 	}
 
 	return nil, errors.Join(lastErr, ErrMaxRetryAttempts)
-}
-
-func sleepWithContext(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(d)
-	select {
-	case <-ctx.Done():
-		if !timer.Stop() {
-			<-timer.C
-		}
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }

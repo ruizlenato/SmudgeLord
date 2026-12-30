@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 var (
@@ -23,4 +24,16 @@ func ShutdownContext() context.Context {
 	shutdownMu.RLock()
 	defer shutdownMu.RUnlock()
 	return shutdownCtx
+}
+
+func Wait(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(delay):
+		return ctx.Err()
+	}
 }
