@@ -200,7 +200,10 @@ func inspectAnubisResponse(response *http.Response, streamMedia bool) ([]byte, b
 		return nil, false, err
 	}
 	contentType := strings.ToLower(response.Header.Get("Content-Type"))
-	if !strings.Contains(contentType, "html") && !strings.HasPrefix(http.DetectContentType(prefix), "text/html") && !looksLikeBlockPage(string(prefix)) {
+	sniffedType := http.DetectContentType(prefix)
+	isHTML := strings.Contains(contentType, "html") || strings.HasPrefix(sniffedType, "text/html")
+	isBlockText := strings.HasPrefix(sniffedType, "text/") && looksLikeBlockPage(string(prefix))
+	if !isHTML && !isBlockText {
 		response.Body = replayAnubisBody{Reader: buffered, Closer: response.Body}
 		return nil, len(prefix) != 0, nil
 	}
@@ -246,10 +249,10 @@ func solveAnubisCore(targetURL string, client *http.Client, streamMedia bool) (*
 		return inspectAnubisResponse(response, streamMedia)
 	}, func(body []byte) bool {
 		return looksLikeBlockPage(string(body))
-	}, !streamMedia)
+	}, streamMedia)
 }
 
-func completeAnubisChallenge(req *http.Request, client *http.Client, body []byte, inspect func(*http.Response) ([]byte, bool, error), isBlockPage func([]byte) bool, inspectFinal bool) (*http.Response, error) {
+func completeAnubisChallenge(req *http.Request, client *http.Client, body []byte, inspect func(*http.Response) ([]byte, bool, error), isBlockPage func([]byte) bool, rejectFinalHTML bool) (*http.Response, error) {
 	info := extractAnubisChallengeInfo(string(body), req.URL.String())
 	if info == nil {
 		return nil, fmt.Errorf("failed to extract anubis challenge info")
@@ -301,10 +304,13 @@ func completeAnubisChallenge(req *http.Request, client *http.Client, body []byte
 		return nil, fmt.Errorf("failed to get final response: %w", err)
 	}
 
-	if inspectFinal {
-		if _, _, err := inspect(finalResp); err != nil {
-			return nil, fmt.Errorf("failed to read final response: %w", err)
-		}
+	finalBody, _, err := inspect(finalResp)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read final response: %w", err)
+	}
+	if rejectFinalHTML && finalBody != nil {
+		finalResp.Body.Close()
+		return nil, errors.New("final response is an HTML or Anubis block page, not media")
 	}
 	return finalResp, nil
 }
@@ -345,7 +351,7 @@ func fetchAnubisThumbnail(req *http.Request, client *http.Client) (*http.Respons
 	}
 	return completeAnubisChallenge(req, client, body, func(response *http.Response) ([]byte, bool, error) {
 		return bufferAnubisResponse(response, response.Body, downloader.ReadThumbnailBody)
-	}, looksLikeThumbnailBlockPage, true)
+	}, looksLikeThumbnailBlockPage, false)
 }
 
 func solveAnubisChallengeForURL(challengeURL string, client *http.Client) (*http.Response, error) {
