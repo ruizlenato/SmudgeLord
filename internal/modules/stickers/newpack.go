@@ -1,6 +1,7 @@
 package stickers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -83,26 +84,18 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	}
 
 	skipToken := fmt.Sprintf("newpackSkip:%d:%d", ctx.EffectiveUser.Id, time.Now().UnixNano())
-	emojiPrompt, err := conv.SendMessage(conversationCtx, i18n("stickers-newpack-emoji-request"), &gotgbot.SendMessageOpts{
+	emojiPrompt, response, err := conv.AskMessageOrCallback(conversationCtx, i18n("stickers-newpack-emoji-request"), &gotgbot.SendMessageOpts{
 		ParseMode:       gotgbot.ParseModeHTML,
 		ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 		ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{
 			{Text: i18n("stickers-newpack-skip-button"), CallbackData: skipToken},
 		}}},
-	})
+	}, skipToken)
 	if err != nil {
 		if promptID := conv.GetLastMessageID(); promptID != titlePromptID {
 			return handleConversationError(b, ctx, err, i18n, promptID, false)
 		}
 		return handleConversationError(b, ctx, err, i18n, titlePromptID, true)
-	}
-	if emojiPrompt == nil {
-		return handleConversationError(b, ctx, errors.New("no emoji prompt"), i18n, titlePromptID, true)
-	}
-
-	response, err := conv.AwaitMessageOrCallback(conversationCtx, emojiPrompt.MessageId, skipToken)
-	if err != nil {
-		return handleConversationError(b, ctx, err, i18n, emojiPrompt.MessageId, false)
 	}
 	conversationCanceled := func() error {
 		return handleConversationError(b, ctx, conversation.ErrConversationCanceled, i18n, emojiPrompt.MessageId, false)
@@ -112,9 +105,7 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	}
 
 	packEmoji := defaultStickerEmoji
-	if response.Callback != nil {
-		_, _ = b.AnswerCallbackQuery(response.Callback.Id, nil)
-	} else if msg := response.Message; msg != nil {
+	if msg := response.Message; msg != nil {
 		packEmoji = strings.TrimSpace(msg.GetText())
 		if packEmoji == "" {
 			packEmoji = strings.TrimSpace(msg.Caption)
@@ -139,19 +130,6 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	if conversationCtx.Err() != nil {
 		return conversationCanceled()
 	}
-	packName, err := generateUniqueStickerSetName(b, ctx.EffectiveUser.Id)
-	if conversationCtx.Err() != nil {
-		return conversationCanceled()
-	}
-	if err != nil {
-		if errors.Is(err, errNoStickerSetName) {
-			_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("sticker-max-packs-reached", map[string]any{"maxPacks": maxPacks}), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
-			return nil
-		}
-		sendKangErrorMessage(b, target, ctx.EffectiveMessage.MessageId, i18n, "Couldn't generate sticker set name", err)
-		return nil
-	}
-
 	uploadedFileID, err := prepareStickerUploadContext(conversationCtx, b, ctx.EffectiveUser.Id, fileID, stickerType, stickerAction)
 	if conversationCtx.Err() != nil {
 		return conversationCanceled()
@@ -166,14 +144,23 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 		return nil
 	}
 
-	_, err = b.CreateNewStickerSetWithContext(conversationCtx, ctx.EffectiveUser.Id, packName, packTitle, []gotgbot.InputSticker{{
+	packName, err := createConversationPack(conversationCtx, b, ctx.EffectiveUser.Id, packTitle, []gotgbot.InputSticker{{
 		Sticker:   gotgbot.InputFileByID(uploadedFileID),
 		Format:    stickerType,
 		EmojiList: []string{packEmoji},
-	}}, nil)
+	}})
 	if err != nil {
+		if errors.Is(err, errPackCreationUnconfirmed) {
+			slog.Warn("Couldn't confirm sticker pack creation", "name", packName, "error", err)
+			sendUnconfirmedPackNotice(b, target, ctx.EffectiveMessage.MessageId, emojiPrompt.MessageId)
+			return nil
+		}
 		if conversationCtx.Err() != nil {
 			return conversationCanceled()
+		}
+		if errors.Is(err, errNoStickerSetName) {
+			_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("sticker-max-packs-reached", map[string]any{"maxPacks": maxPacks}), &gotgbot.SendMessageOpts{ParseMode: gotgbot.ParseModeHTML})
+			return nil
 		}
 		if isPrivateStartRequiredError(err) {
 			_, _ = b.DeleteMessage(chatID, emojiPrompt.MessageId, nil)
@@ -182,10 +169,6 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 		}
 		sendKangErrorMessage(b, target, ctx.EffectiveMessage.MessageId, i18n, "Couldn't create sticker set", err)
 		return nil
-	}
-
-	if err := createPack(ctx.EffectiveUser.Id, packName); err != nil {
-		slog.Error("Couldn't save pack to database", "error", err)
 	}
 
 	_, _, _ = b.EditMessageText(&gotgbot.EditMessageTextOpts{
@@ -201,6 +184,61 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 		}},
 	})
 	return nil
+}
+
+func sendUnconfirmedPackNotice(b *gotgbot.Bot, target telegram.EphemeralTarget, commandID, promptID int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), packLookupTimeout)
+	defer cancel()
+	_, _ = b.DeleteMessageWithContext(ctx, target.Chat.Id, promptID, nil)
+	_ = telegram.SendEphemeralText(ctx, b, target, telegram.PrivateOnly,
+		"I couldn't confirm whether the pack was created. Check /mypacks in private before trying again.",
+		&gotgbot.SendMessageOpts{ReplyParameters: &gotgbot.ReplyParameters{MessageId: commandID}})
+}
+
+func createConversationPack(ctx context.Context, b *gotgbot.Bot, userID int64, title string, stickers []gotgbot.InputSticker) (string, error) {
+	unlock := lockPackCreation(userID)
+	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	nameCtx, cancelNameLookup := context.WithTimeout(ctx, packLookupTimeout)
+	name, err := generateUniqueStickerSetNameContext(nameCtx, b, userID)
+	cancelNameLookup()
+	if err != nil {
+		return "", err
+	}
+	completionCtx := context.WithoutCancel(ctx)
+	createCtx, cancelCreate := context.WithTimeout(completionCtx, packCreateTimeout)
+	if err := ctx.Err(); err != nil {
+		cancelCreate()
+		return "", err
+	}
+	created, createErr := b.CreateNewStickerSetWithContext(createCtx, userID, name, title, stickers, &gotgbot.CreateNewStickerSetOpts{
+		RequestOpts: &gotgbot.RequestOpts{Timeout: packCreateTimeout},
+	})
+	cancelCreate()
+	if !created || createErr != nil {
+		if isPackCreationRejected(createErr) {
+			return name, createErr
+		}
+
+		lookupCtx, cancelLookup := context.WithTimeout(completionCtx, packLookupTimeout)
+		lookup := lookupStickerSetContext(lookupCtx, b, name)
+		cancelLookup()
+		if lookup.err != nil || lookup.set == nil || lookup.set.Name != name || lookup.set.Title != title {
+			invalidatePackSync(userID)
+			return name, errors.Join(errPackCreationUnconfirmed, createErr, lookup.err)
+		}
+	}
+
+	storeCtx, cancelStore := context.WithTimeout(completionCtx, packLookupTimeout)
+	defer cancelStore()
+	if err := createPackContext(storeCtx, userID, name); err != nil {
+		invalidatePackSync(userID)
+		slog.Error("Couldn't save confirmed sticker pack to database", "name", name, "error", err)
+	}
+	return name, nil
 }
 
 func generateStickerSetTitle(firstName, username string, packNum int) string {

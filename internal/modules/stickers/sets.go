@@ -1,13 +1,36 @@
 package stickers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
+
+const (
+	packCreateTimeout = 8 * time.Second
+	packLookupTimeout = 3 * time.Second
+)
+
+var (
+	errPackCreationUnconfirmed = errors.New("sticker pack creation unconfirmed")
+	packCreationLocks          [64]sync.Mutex
+)
+
+func lockPackCreation(userID int64) func() {
+	lock := &packCreationLocks[uint64(userID)%uint64(len(packCreationLocks))]
+	lock.Lock()
+	return lock.Unlock
+}
+
+func isPackCreationRejected(err error) bool {
+	var telegramErr *gotgbot.TelegramError
+	return errors.As(err, &telegramErr) && telegramErr.Code >= 400 && telegramErr.Code < 500 && telegramErr.Code != http.StatusRequestTimeout
+}
 
 type stickerSetLookup struct {
 	set *gotgbot.StickerSet
@@ -18,7 +41,11 @@ func lookupStickerSet(b *gotgbot.Bot, name string, knownSets map[string]stickerS
 	if lookup, ok := knownSets[name]; ok {
 		return lookup
 	}
-	set, err := b.GetStickerSet(name, nil)
+	return lookupStickerSetContext(context.Background(), b, name)
+}
+
+func lookupStickerSetContext(ctx context.Context, b *gotgbot.Bot, name string) stickerSetLookup {
+	set, err := b.GetStickerSetWithContext(ctx, name, nil)
 	if err != nil {
 		var telegramErr *gotgbot.TelegramError
 		if errors.As(err, &telegramErr) && telegramErr.Code == http.StatusBadRequest &&
@@ -62,9 +89,13 @@ func stickerPackNames(packs []StickerPack) []string {
 }
 
 func stickerSetCandidates(b *gotgbot.Bot, userID int64) ([]string, error) {
+	return stickerSetCandidatesContext(context.Background(), b, userID)
+}
+
+func stickerSetCandidatesContext(ctx context.Context, b *gotgbot.Bot, userID int64) ([]string, error) {
 	username := b.User.Username
 	if username == "" {
-		info, err := b.GetMe(nil)
+		info, err := b.GetMeWithContext(ctx, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -83,7 +114,11 @@ func stickerSetCandidates(b *gotgbot.Bot, userID int64) ([]string, error) {
 }
 
 func generateUniqueStickerSetName(b *gotgbot.Bot, userID int64) (string, error) {
-	packs, err := getUserPacks(userID)
+	return generateUniqueStickerSetNameContext(context.Background(), b, userID)
+}
+
+func generateUniqueStickerSetNameContext(ctx context.Context, b *gotgbot.Bot, userID int64) (string, error) {
+	packs, err := getUserPacksContext(ctx, userID)
 	if err != nil {
 		return "", err
 	}
@@ -94,7 +129,7 @@ func generateUniqueStickerSetName(b *gotgbot.Bot, userID int64) (string, error) 
 	for _, pack := range packs {
 		tracked[pack.PackName] = true
 	}
-	names, err := stickerSetCandidates(b, userID)
+	names, err := stickerSetCandidatesContext(ctx, b, userID)
 	if err != nil {
 		return "", err
 	}
@@ -102,7 +137,7 @@ func generateUniqueStickerSetName(b *gotgbot.Bot, userID int64) (string, error) 
 		if tracked[name] {
 			continue
 		}
-		lookup := lookupStickerSet(b, name, nil)
+		lookup := lookupStickerSetContext(ctx, b, name)
 		if lookup.err != nil {
 			return "", lookup.err
 		}

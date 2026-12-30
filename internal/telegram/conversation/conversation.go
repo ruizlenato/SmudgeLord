@@ -20,7 +20,11 @@ var (
 	ErrConversationCanceled = fmt.Errorf("conversation canceled")
 )
 
-const conversationHandlerGroup = -100
+const (
+	conversationHandlerGroup = -100
+	maxPendingReplies        = 16
+	callbackAnswerTimeout    = 3 * time.Second
+)
 
 var nextWaitHandlerID atomic.Uint64
 
@@ -139,32 +143,28 @@ func (c *Conversation) AwaitMessageOrCallback(ctx context.Context, promptID int6
 	if promptID <= 0 || callbackData == "" {
 		return Response{}, fmt.Errorf("prompt ID and callback data are required")
 	}
-	return c.await(ctx, promptID, callbackData)
-}
-
-func (c *Conversation) await(ctx context.Context, promptID int64, callbackData string) (Response, error) {
 	wait, err := c.registerWait(ctx, promptID, callbackData)
 	if err != nil {
 		return Response{}, err
 	}
-	defer func() {
-		c.manager.mu.Lock()
-		defer c.manager.mu.Unlock()
-		c.removeWaitLocked(wait)
-	}()
+	defer c.removeWait(wait)
+	return c.await(wait)
+}
 
+func (c *Conversation) await(wait *conversationWait) (Response, error) {
 	timer := time.NewTimer(c.timeout)
 	defer timer.Stop()
 
 	var response Response
+	var err error
 	select {
 	case response = <-wait.response:
 	case <-c.ctx.Done():
-	case <-ctx.Done():
+	case <-wait.ctx.Done():
 	case <-timer.C:
 		err = ErrConversationTimeout
 	}
-	if canceled := c.waitError(ctx); canceled != nil {
+	if canceled := c.waitError(wait.ctx); canceled != nil {
 		return Response{}, canceled
 	}
 	if c.checkAbort(response.Message) {
@@ -216,7 +216,13 @@ func (c *Conversation) removeWaitLocked(wait *conversationWait) {
 	}
 }
 
-func (c *Conversation) SendMessage(ctx context.Context, text string, opts *gotgbot.SendMessageOpts) (*gotgbot.Message, error) {
+func (c *Conversation) removeWait(wait *conversationWait) {
+	c.manager.mu.Lock()
+	defer c.manager.mu.Unlock()
+	c.removeWaitLocked(wait)
+}
+
+func (c *Conversation) sendMessage(ctx context.Context, text string, opts *gotgbot.SendMessageOpts) (*gotgbot.Message, error) {
 	if err := c.waitError(ctx); err != nil {
 		return nil, err
 	}
@@ -240,16 +246,35 @@ func (c *Conversation) GetLastMessageID() int64 {
 }
 
 func (c *Conversation) Ask(ctx context.Context, text string, opts *gotgbot.SendMessageOpts) (*gotgbot.Message, error) {
-	prompt, err := c.SendMessage(ctx, text, opts)
+	_, response, err := c.ask(ctx, text, opts, "")
+	return response.Message, err
+}
+
+func (c *Conversation) AskMessageOrCallback(ctx context.Context, text string, opts *gotgbot.SendMessageOpts, callbackData string) (*gotgbot.Message, Response, error) {
+	if callbackData == "" {
+		return nil, Response{}, fmt.Errorf("callback data is required")
+	}
+	return c.ask(ctx, text, opts, callbackData)
+}
+
+func (c *Conversation) ask(ctx context.Context, text string, opts *gotgbot.SendMessageOpts, callbackData string) (*gotgbot.Message, Response, error) {
+	wait, err := c.registerWait(ctx, 0, callbackData)
 	if err != nil {
-		return nil, fmt.Errorf("sending message: %w", err)
+		return nil, Response{}, err
+	}
+	defer c.removeWait(wait)
+
+	prompt, err := c.sendMessage(ctx, text, opts)
+	if err != nil {
+		return nil, Response{}, fmt.Errorf("sending message: %w", err)
 	}
 	if prompt == nil || prompt.MessageId <= 0 {
-		return nil, fmt.Errorf("sent message has no prompt ID")
+		return nil, Response{}, fmt.Errorf("sent message has no prompt ID")
 	}
 
-	response, err := c.await(ctx, prompt.MessageId, "")
-	return response.Message, err
+	wait.bindPrompt(prompt.MessageId)
+	response, err := c.await(wait)
+	return prompt, response, err
 }
 
 type conversationWait struct {
@@ -259,45 +284,109 @@ type conversationWait struct {
 	promptID     int64
 	callbackData string
 	response     chan Response
+	pending      []promptReply
 	delivered    bool
 }
 
-func (w *conversationWait) match(ctx *ext.Context) Response {
+type promptReply struct {
+	promptID int64
+	response Response
+}
+
+func (w *conversationWait) candidate(ctx *ext.Context) promptReply {
 	key := w.conversation.key
 	if msg := ctx.Message; msg != nil && msg.Chat.Id == key.chatID && msg.From != nil && msg.From.Id == key.userID {
-		if msg.From.IsBot || msg.ReplyToMessage == nil || msg.ReplyToMessage.MessageId != w.promptID {
-			return Response{}
+		if msg.From.IsBot || msg.ReplyToMessage == nil || msg.ReplyToMessage.MessageId <= 0 {
+			return promptReply{}
 		}
 		if len(msg.Entities) > 0 && msg.Entities[0].Type == "bot_command" && msg.Entities[0].Offset == 0 {
-			return Response{}
+			return promptReply{}
 		}
-		return Response{Message: msg}
+		return promptReply{msg.ReplyToMessage.MessageId, Response{Message: msg}}
 	}
 
 	if cb := ctx.CallbackQuery; w.callbackData != "" && cb != nil && cb.Data == w.callbackData && cb.From.Id == key.userID &&
-		cb.Message != nil && cb.Message.GetChat().Id == key.chatID && cb.Message.GetMessageId() == w.promptID {
-		return Response{Callback: cb}
+		cb.Message != nil && cb.Message.GetChat().Id == key.chatID && cb.Message.GetMessageId() > 0 {
+		return promptReply{cb.Message.GetMessageId(), Response{Callback: cb}}
 	}
-	return Response{}
+	return promptReply{}
 }
 
 func (w *conversationWait) CheckUpdate(_ *gotgbot.Bot, ctx *ext.Context) bool {
-	response := w.match(ctx)
-	return response != (Response{})
+	return w.candidate(ctx).promptID != 0
 }
 
-func (w *conversationWait) HandleUpdate(_ *gotgbot.Bot, ctx *ext.Context) error {
-	response := w.match(ctx)
+func (w *conversationWait) bindPrompt(promptID int64) {
 	c := w.conversation
 	c.manager.mu.Lock()
-	defer c.manager.mu.Unlock()
+	var response Response
+	if w.canAcceptLocked() {
+		w.promptID = promptID
+		for _, candidate := range w.pending {
+			if candidate.promptID == promptID {
+				response = candidate.response
+				w.deliverLocked(response)
+				break
+			}
+		}
+	}
+	w.pending = nil
+	c.manager.mu.Unlock()
+	w.answerCallback(c.manager.b, response.Callback)
+}
 
-	if response == (Response{}) || c.wait != w || w.delivered || c.waitError(w.ctx) != nil {
+func (w *conversationWait) HandleUpdate(b *gotgbot.Bot, ctx *ext.Context) error {
+	candidate := w.candidate(ctx)
+	c := w.conversation
+	c.manager.mu.Lock()
+	if candidate.promptID == 0 || !w.canAcceptLocked() {
+		c.manager.mu.Unlock()
 		return ext.ContinueGroups
 	}
+	if w.promptID == 0 {
+		w.bufferLocked(candidate)
+		c.manager.mu.Unlock()
+		return ext.ContinueGroups
+	}
+	if candidate.promptID != w.promptID {
+		c.manager.mu.Unlock()
+		return ext.ContinueGroups
+	}
+	w.deliverLocked(candidate.response)
+	c.manager.mu.Unlock()
+	w.answerCallback(b, candidate.response.Callback)
+	return nil
+}
+
+func (w *conversationWait) canAcceptLocked() bool {
+	c := w.conversation
+	return c.wait == w && !w.delivered && c.waitError(w.ctx) == nil
+}
+
+func (w *conversationWait) bufferLocked(candidate promptReply) {
+	for _, reply := range w.pending {
+		if reply.promptID == candidate.promptID {
+			return
+		}
+	}
+	if len(w.pending) == maxPendingReplies {
+		copy(w.pending, w.pending[1:])
+		w.pending = w.pending[:maxPendingReplies-1]
+	}
+	w.pending = append(w.pending, candidate)
+}
+
+func (w *conversationWait) deliverLocked(response Response) {
 	w.delivered = true
 	w.response <- response
-	return nil
+}
+
+func (w *conversationWait) answerCallback(b *gotgbot.Bot, callback *gotgbot.CallbackQuery) {
+	if callback != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), callbackAnswerTimeout)
+		defer cancel()
+		_, _ = b.AnswerCallbackQueryWithContext(ctx, callback.Id, nil)
+	}
 }
 
 func (w *conversationWait) Name() string {

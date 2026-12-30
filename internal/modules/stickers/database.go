@@ -1,6 +1,7 @@
 package stickers
 
 import (
+	"context"
 	"errors"
 
 	"github.com/ruizlenato/smudgelord/internal/database"
@@ -16,7 +17,11 @@ type StickerPack struct {
 }
 
 func getUserPacks(userID int64) ([]StickerPack, error) {
-	rows, err := database.DB.Query(
+	return getUserPacksContext(context.Background(), userID)
+}
+
+func getUserPacksContext(ctx context.Context, userID int64) ([]StickerPack, error) {
+	rows, err := database.DB.QueryContext(ctx,
 		"SELECT id, user_id, pack_name, is_default FROM sticker_packs WHERE user_id = ? ORDER BY id",
 		userID,
 	)
@@ -46,8 +51,12 @@ func getUserPacksCount(userID int64) (int, error) {
 }
 
 func createPack(userID int64, packName string) error {
-	result, err := database.DB.Exec(
-		"INSERT INTO sticker_packs (user_id, pack_name, is_default) SELECT ?, ?, 0 WHERE (SELECT COUNT(*) FROM sticker_packs WHERE user_id = ?) < ?",
+	return createPackContext(context.Background(), userID, packName)
+}
+
+func createPackContext(ctx context.Context, userID int64, packName string) error {
+	result, err := database.DB.ExecContext(ctx,
+		"INSERT INTO sticker_packs (user_id, pack_name, is_default) SELECT ?, ?, 0 WHERE (SELECT COUNT(*) FROM sticker_packs WHERE user_id = ?) < ? ON CONFLICT(user_id, pack_name) DO NOTHING",
 		userID, packName, userID, maxPacks,
 	)
 	if err != nil {
@@ -58,7 +67,13 @@ func createPack(userID int64, packName string) error {
 		return err
 	}
 	if rowsAffected == 0 {
-		return errors.New("max packs reached")
+		var exists bool
+		if err := database.DB.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sticker_packs WHERE user_id = ? AND pack_name = ?)", userID, packName).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return errors.New("max packs reached")
+		}
 	}
 	return nil
 }

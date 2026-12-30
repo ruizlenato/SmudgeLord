@@ -7,6 +7,11 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
+var (
+	packSyncAttempts = make(map[int64]uint64)
+	nextPackSyncID   uint64
+)
+
 func validateUserPacks(b *gotgbot.Bot, userID int64) []ValidatedPack {
 	return validateUserPacksWithSets(b, userID, nil)
 }
@@ -47,6 +52,13 @@ type ValidatedPack struct {
 	StickerCount int
 }
 
+func invalidatePackSync(userID int64) {
+	packSyncMu.Lock()
+	defer packSyncMu.Unlock()
+	delete(packSyncedAt, userID)
+	delete(packSyncAttempts, userID)
+}
+
 func syncUserPacks(b *gotgbot.Bot, userID int64) (map[string]stickerSetLookup, error) {
 	now := time.Now()
 	packSyncMu.Lock()
@@ -54,7 +66,17 @@ func syncUserPacks(b *gotgbot.Bot, userID int64) (map[string]stickerSetLookup, e
 		packSyncMu.Unlock()
 		return nil, nil
 	}
+	nextPackSyncID++
+	attempt := nextPackSyncID
+	packSyncAttempts[userID] = attempt
 	packSyncMu.Unlock()
+	defer func() {
+		packSyncMu.Lock()
+		defer packSyncMu.Unlock()
+		if packSyncAttempts[userID] == attempt {
+			delete(packSyncAttempts, userID)
+		}
+	}()
 
 	dbPacks, err := getUserPacks(userID)
 	if err != nil {
@@ -106,6 +128,10 @@ func syncUserPacks(b *gotgbot.Bot, userID int64) (map[string]stickerSetLookup, e
 	}
 
 	packSyncMu.Lock()
+	defer packSyncMu.Unlock()
+	if packSyncAttempts[userID] != attempt {
+		return knownSets, nil
+	}
 	if len(packSyncedAt) >= maxPackSyncEntries {
 		for uid, ts := range packSyncedAt {
 			if time.Since(ts) >= packSyncTTL {
@@ -117,7 +143,6 @@ func syncUserPacks(b *gotgbot.Bot, userID int64) (map[string]stickerSetLookup, e
 		}
 	}
 	packSyncedAt[userID] = time.Now()
-	packSyncMu.Unlock()
 
 	return knownSets, nil
 }
