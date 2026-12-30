@@ -251,7 +251,11 @@ func setAFKHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	if _, err := b.SendMessage(ctx.EffectiveMessage.Chat.Id, confirmation, &opts); err != nil {
-		slog.Error("Couldn't send AFK confirmation", "ChatID", ctx.EffectiveMessage.Chat.Id, "Error", err.Error())
+		if telegram.IsCannotSendToChat(err) {
+			slog.Info("Skipping AFK confirmation in restricted chat", "ChatID", ctx.EffectiveMessage.Chat.Id, "Error", err.Error())
+		} else {
+			slog.Error("Couldn't send AFK confirmation", "ChatID", ctx.EffectiveMessage.Chat.Id, "Error", err.Error())
+		}
 	}
 
 	return nil

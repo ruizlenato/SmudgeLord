@@ -47,6 +47,27 @@ func IsForbidden(err error) bool {
 	return (errors.As(err, &api) && api.Code == http.StatusForbidden) || ErrorContains(err, "forbidden:")
 }
 
+func IsCannotSendToChat(err error) bool {
+	return IsForbidden(err) || ErrorContains(err,
+		"not enough rights",
+		"have no rights to send",
+		"chat_write_forbidden",
+		"chat_restricted",
+		"topic_closed",
+		"need administrator rights",
+		"chat not found",
+		"bot was kicked",
+		"bot is not a member",
+		"bot was blocked by the user",
+		"group chat was deleted",
+		"group chat was upgraded to a supergroup chat",
+		"channel direct messages topic must be specified",
+		"peer_id_invalid",
+		"user_is_blocked",
+		"user is deactivated",
+	)
+}
+
 func IsRejectedFileID(err error) bool {
 	return ErrorContains(err,
 		"wrong file identifier",
