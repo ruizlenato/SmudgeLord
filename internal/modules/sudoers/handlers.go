@@ -158,6 +158,7 @@ func announceHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 }
 
 func Load(dispatcher *ext.Dispatcher) {
+	dispatcher.AddHandler(handlers.NewCommand("stats", statsHandler))
 	dispatcher.AddHandler(handlers.NewCommand("announce", announceHandler))
 	dispatcher.AddHandler(handlers.NewCallback(callbackquery.Prefix("announce"), announceHandler))
 }

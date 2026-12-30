@@ -9,6 +9,7 @@ import (
 
 	"github.com/ruizlenato/smudgelord/internal/config"
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/metrics"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
 )
@@ -73,18 +74,23 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 		})
 		return nil
 	}
+	outcome := metrics.Failed
+	defer func() { metrics.RecordDelivery(outcome) }()
 	buttonText := i18n("open-link", map[string]any{"service": postInfo.Service})
 	if len(postInfo.Medias) == 0 {
 		text := inlineCaption(postInfo.Caption, 0, i18n)
 		if text == "" {
 			text = buttonText
 		}
-		_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{
+		_, _, err := b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{
 			Text:            text,
 			InlineMessageId: inlineResult.InlineMessageId,
 			ParseMode:       gotgbot.ParseModeHTML,
 			ReplyMarkup:     openLinkKeyboard(buttonText, inlineResult.Query),
 		})
+		if err == nil {
+			outcome = metrics.Complete
+		}
 		return nil
 	}
 	postInfo.Caption = inlineCaption(postInfo.Caption, len(postInfo.Medias), i18n)
@@ -128,6 +134,8 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 		errorID := telegram.NewUserErrorID(inlineResult.From.Id)
 		telegram.LogErrorWithID("Failed to edit inline message media", errorID, err, "query", inlineResult.Query)
 		sendInlineError(ctx, b, inlineResult.InlineMessageId, i18n, errorID)
+	} else {
+		outcome = metrics.Complete
 	}
 	return nil
 }

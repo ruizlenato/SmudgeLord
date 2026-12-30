@@ -108,11 +108,13 @@ func RecordDelivery(outcome Outcome) {
 	defer mu.Unlock()
 	totals.Deliveries.add(outcome)
 }
+
 func RecordShared() {
 	mu.Lock()
 	defer mu.Unlock()
 	totals.Shared++
 }
+
 func RecordReuse() {
 	mu.Lock()
 	defer mu.Unlock()

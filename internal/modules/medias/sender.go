@@ -17,6 +17,7 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
 
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
+	"github.com/ruizlenato/smudgelord/internal/metrics"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/telegram"
 )
@@ -128,6 +129,9 @@ func sendWithReusableMedia[T any](
 	}
 	if available {
 		sent, err := send(reused)
+		if err == nil && len(sent) == cost {
+			metrics.RecordReuse()
+		}
 		if !allowFallback || len(sent) > 0 || !telegram.IsRejectedFileID(err) {
 			return sent, err
 		}
@@ -288,7 +292,19 @@ func undeliverablePost(post downloader.PostInfo) DeliveryResult {
 
 var errMissingDeliveryMessage = errors.New("missing effective message")
 
-func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string, showCaption bool) DeliveryResult {
+func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string, showCaption bool) (result DeliveryResult) {
+	defer func() {
+		switch result.Status {
+		case DeliveryComplete:
+			metrics.RecordDelivery(metrics.Complete)
+		case DeliveryPartial:
+			metrics.RecordDelivery(metrics.Partial)
+		case DeliverySkipped:
+			metrics.RecordDelivery(metrics.Skipped)
+		default:
+			metrics.RecordDelivery(metrics.Failed)
+		}
+	}()
 	if ctx == nil || ctx.EffectiveMessage == nil {
 		return DeliveryResult{Err: errMissingDeliveryMessage}
 	}
@@ -298,7 +314,7 @@ func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo do
 	}
 	msg := ctx.EffectiveMessage
 	delivery := postInfo
-	result := DeliveryResult{Err: postInfo.Err}
+	result.Err = postInfo.Err
 	var sendErr error
 	sentAsArticle := false
 	if len(postInfo.Medias) > 0 && !telegram.IsPrivateChat(&msg.Chat) && !showCaption {

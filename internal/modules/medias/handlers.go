@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 	"github.com/PaulSonOfLars/gotgbot/v2/ext"
@@ -16,6 +17,7 @@ import (
 	"github.com/ruizlenato/smudgelord/internal/database"
 	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 	"github.com/ruizlenato/smudgelord/internal/localization"
+	"github.com/ruizlenato/smudgelord/internal/metrics"
 	"github.com/ruizlenato/smudgelord/internal/middleware"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader/bluesky"
@@ -72,9 +74,21 @@ func extractURL(text string) (string, bool) {
 func processMedia(text string, opts downloader.Options) downloader.PostInfo {
 	for _, handler := range mediaHandlers {
 		if handler.Pattern.MatchString(text) {
+			started := time.Now()
 			postInfo := handler.Handler(text, opts)
 			postInfo.Service = handler.Name
-			return postInfo.Normalized()
+			postInfo = postInfo.Normalized()
+			outcome := metrics.Failed
+			switch postInfo.Status {
+			case downloader.PostReady:
+				outcome = metrics.Complete
+			case downloader.PostPartial:
+				outcome = metrics.Partial
+			case downloader.PostNoMedia, downloader.PostTooLarge:
+				outcome = metrics.Skipped
+			}
+			metrics.RecordDownload(postInfo.Service, outcome, time.Since(started))
+			return postInfo
 		}
 	}
 	return downloader.NewErrorPostInfo("", downloader.ErrUnsupportedMedia)
