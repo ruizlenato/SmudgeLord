@@ -7,14 +7,15 @@ const (
 )
 
 type Handler struct {
-	username         string
-	postID           string
-	webURL           string
-	webData          TikTokData
-	cookies          string
-	deviceID         string
-	mediaUnavailable bool
-	apiError         error
+	username          string
+	postID            string
+	webURL            string
+	webData           TikTokData
+	cookies           string
+	deviceID          string
+	mediaUnavailable  bool
+	unavailableReason string
+	apiError          error
 }
 
 type TikTokData *struct {
@@ -80,7 +81,9 @@ type WebDefaultScope struct {
 }
 
 type WebApp struct {
-	ItemInfo WebItemInfo `json:"itemInfo"`
+	StatusCode int         `json:"statusCode"`
+	StatusMsg  string      `json:"statusMsg"`
+	ItemInfo   WebItemInfo `json:"itemInfo"`
 }
 
 type WebItemInfo struct {

@@ -209,7 +209,7 @@ youtube-no-url =
     Você precisa especificar um link válido do YouTube para fazer o download.
 
     <b>Exemplo:</b> <code>/ytdl https://youtu.be/OjNpRbNdR7E</code>
-youtube-invalid-url = Este link do YouTube é inválido ou é de um vídeo privado.
+youtube-invalid-url = Este link do YouTube é inválido.
 youtube-video-info =
     <b>Título:</b> { $title }
     <b>Autor:</b> { $author }

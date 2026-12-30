@@ -42,15 +42,12 @@ func youtubeDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	video, _, err := youtube.GetVideo(videoURL)
 	if err != nil || video == nil || video.Formats == nil {
-		msgKey := "youtube-invalid-url"
-		if youtube.IsAgeRestrictedError(err) {
-			msgKey = "media-unavailable-age-restricted"
-		} else if youtube.IsGeoBlockedError(err) {
-			msgKey = "media-unavailable-geoblocked"
-		} else if youtube.IsUnavailableError(err) {
-			msgKey = "media-unavailable"
+		post := youtube.VideoLookupFailure(videoURL, err)
+		message := noMediaMessage(i18n, post)
+		if downloader.ClassifyMediaError(post.Err) == downloader.MediaErrorUnsupported {
+			message = i18n("youtube-invalid-url")
 		}
-		_ = telegram.SendEphemeralText(context.Background(), b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), telegram.PublicFallbackForNonPersonalContent, i18n(msgKey), &gotgbot.SendMessageOpts{
+		_ = telegram.SendEphemeralText(context.Background(), b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), telegram.PublicFallbackForNonPersonalContent, message, &gotgbot.SendMessageOpts{
 			ParseMode:       gotgbot.ParseModeHTML,
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 		})
@@ -59,7 +56,7 @@ func youtubeDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	videoStream := youtube.GetBestQualityVideoStream(video.Formats.Type("video/mp4"))
 	audioStream, audioErr := youtube.GetAudioFormat(video)
 	if videoStream.ItagNo == 0 || audioErr != nil {
-		_ = telegram.SendEphemeralText(context.Background(), b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), telegram.PublicFallbackForNonPersonalContent, i18n("youtube-invalid-url"), &gotgbot.SendMessageOpts{
+		_ = telegram.SendEphemeralText(context.Background(), b, telegram.EphemeralTargetForMessage(ctx.EffectiveMessage), telegram.PublicFallbackForNonPersonalContent, i18n("media-error"), &gotgbot.SendMessageOpts{
 			ParseMode:       gotgbot.ParseModeHTML,
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 		})

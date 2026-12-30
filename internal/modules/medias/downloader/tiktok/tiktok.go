@@ -198,6 +198,8 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 				handler.scrapeWebData()
 				if handler.webData != nil && len(handler.webData.AwemeList) > 0 {
 					postInfo.Medias, cleanup, downloadErr = handler.handleVideo(handler.webData)
+				} else if handler.unavailableReason != "" {
+					return handler.unavailablePostInfo()
 				}
 			}
 			if len(postInfo.Medias) == 0 && downloadErr != nil {
@@ -215,7 +217,7 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	}
 
 	if handler.mediaUnavailable {
-		return downloader.NewUnavailablePostInfo(handler.postID)
+		return handler.unavailablePostInfo()
 	}
 
 	slog.Debug("TikTok: All extraction methods failed")
@@ -389,6 +391,7 @@ func solveChallenge(challengeB64 string) (string, error) {
 
 func (h *Handler) getTikTokData() TikTokData {
 	h.mediaUnavailable = false
+	h.unavailableReason = ""
 	h.apiError = nil
 
 	if data, rateLimited := h.fetchTikTokData(""); data != nil {
@@ -408,7 +411,7 @@ func (h *Handler) getTikTokData() TikTokData {
 		slog.Debug("TikTok: Trying web scraping")
 		h.scrapeWebData()
 	}
-	if h.webData != nil {
+	if h.webData != nil || h.mediaUnavailable {
 		return h.webData
 	}
 
@@ -419,14 +422,17 @@ func (h *Handler) getTikTokData() TikTokData {
 			slog.Debug("TikTok: API still rate-limited after challenge cookies", "Post", h.postID)
 		}
 	}
-	if h.mediaUnavailable {
-		return nil
-	}
-
-	return h.webData
+	return nil
 }
 
-func (h *Handler) markUnavailableIfRemoved(body []byte) bool {
+func (h *Handler) unavailablePostInfo() downloader.PostInfo {
+	if h.unavailableReason == "private" {
+		return downloader.NewErrorPostInfo(h.postID, downloader.ErrPrivateMedia)
+	}
+	return downloader.NewUnavailablePostInfoWithReason(h.postID, h.unavailableReason)
+}
+
+func (h *Handler) markUnavailableFromAPI(body []byte) bool {
 	var status struct {
 		StatusCode int    `json:"status_code"`
 		StatusMsg  string `json:"status_msg"`
@@ -436,13 +442,31 @@ func (h *Handler) markUnavailableIfRemoved(body []byte) bool {
 		return false
 	}
 
-	if status.StatusCode == 2053 {
-		h.mediaUnavailable = true
-		slog.Debug("TikTok: media unavailable", "Post", h.postID, "StatusCode", status.StatusCode, "StatusMsg", status.StatusMsg)
-		return true
+	return h.markUnavailable(status.StatusCode, status.StatusMsg, status.StatusCode == 2053)
+}
+
+func (h *Handler) markUnavailable(code int, message string, removed bool) bool {
+	if code == 0 {
+		return false
 	}
 
-	return false
+	msg := strings.ToLower(strings.TrimSpace(message))
+	msg = strings.TrimSuffix(msg, ".")
+	switch {
+	case msg == "private video", msg == "private account", msg == "private post",
+		msg == "this video is private", strings.HasPrefix(msg, "this video is private."),
+		msg == "this account is private", strings.HasPrefix(msg, "this account is private."),
+		msg == "this post is private", strings.HasPrefix(msg, "this post is private."):
+		h.unavailableReason = "private"
+	case strings.Contains(msg, "age-restricted"), strings.Contains(msg, "age restricted"), strings.Contains(msg, "age restriction"):
+		h.unavailableReason = "age-restricted"
+	case !removed:
+		return false
+	}
+
+	h.mediaUnavailable = true
+	slog.Debug("TikTok: media unavailable", "Post", h.postID, "StatusCode", code, "StatusMsg", message)
+	return true
 }
 
 func (h *Handler) scrapeWebData() {
@@ -456,10 +480,10 @@ func (h *Handler) scrapeWebData() {
 	webURL := fmt.Sprintf("https://www.tiktok.com/@_/video/%s", h.postID)
 	h.webURL = webURL
 
-	fetchWebpage := func() ([]byte, *url.URL, error) {
+	fetchWebpage := func() ([]byte, *url.URL, int, error) {
 		req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), http.MethodGet, webURL, nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		req.Header.Set("User-Agent", WebUserAgent)
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -467,7 +491,7 @@ func (h *Handler) scrapeWebData() {
 
 		resp, err := client.Do(req)
 		if err != nil || resp == nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 
 		bodyBytes, readErr := io.ReadAll(resp.Body)
@@ -477,20 +501,20 @@ func (h *Handler) scrapeWebData() {
 			requestURL = resp.Request.URL
 		}
 		if readErr != nil {
-			return nil, requestURL, readErr
+			return nil, requestURL, resp.StatusCode, readErr
 		}
 
-		return bodyBytes, requestURL, nil
+		return bodyBytes, requestURL, resp.StatusCode, nil
 	}
 
-	bodyBytes, requestURL, err := fetchWebpage()
+	bodyBytes, requestURL, statusCode, err := fetchWebpage()
 	if err != nil || requestURL == nil {
 		return
 	}
 
 	h.cookies = buildCookieString(jar.Cookies(requestURL))
 
-	if data := h.extractFromWebData(bodyBytes); data != nil {
+	if data := h.extractFromWebData(bodyBytes, statusCode); data != nil || h.mediaUnavailable {
 		h.webData = data
 		return
 	}
@@ -526,21 +550,21 @@ func (h *Handler) scrapeWebData() {
 
 		jar.SetCookies(requestURL, cookiesToSet)
 
-		bodyBytes, requestURL, err = fetchWebpage()
+		bodyBytes, requestURL, statusCode, err = fetchWebpage()
 		if err != nil || requestURL == nil {
 			return
 		}
 
 		h.cookies = buildCookieString(jar.Cookies(requestURL))
 
-		if data := h.extractFromWebData(bodyBytes); data != nil {
+		if data := h.extractFromWebData(bodyBytes, statusCode); data != nil || h.mediaUnavailable {
 			h.webData = data
 			return
 		}
 	}
 }
 
-func (h *Handler) extractFromWebData(body []byte) TikTokData {
+func (h *Handler) extractFromWebData(body []byte, statusCode int) TikTokData {
 	match := universalDataRegex.FindSubmatch(body)
 	if len(match) < 2 {
 		return nil
@@ -551,8 +575,20 @@ func (h *Handler) extractFromWebData(body []byte) TikTokData {
 		return nil
 	}
 
-	item := webData.DefaultScope.Webapp.ItemInfo.ItemStruct
-	return h.convertWebData(item)
+	webApp := webData.DefaultScope.Webapp
+	if statusCode >= 200 && statusCode < 300 && h.markUnavailable(webApp.StatusCode, webApp.StatusMsg, false) {
+		return nil
+	}
+	item := webApp.ItemInfo.ItemStruct
+	if item.ID == "" || item.ID != h.postID {
+		return nil
+	}
+	data := h.convertWebData(item)
+	aweme := data.AwemeList[0]
+	if len(aweme.Video.PlayAddr.URLList) == 0 && len(aweme.ImagePostInfo.Images) == 0 {
+		return nil
+	}
+	return data
 }
 
 func (h *Handler) convertWebData(item WebItemStruct) TikTokData {
@@ -813,7 +849,7 @@ func (h *Handler) fetchTikTokDataMultiDetail(headers, query map[string]string) (
 	if isTikTokRateLimited(statusCode, body) {
 		return nil, true
 	}
-	if h.markUnavailableIfRemoved(body) {
+	if statusCode < 200 || statusCode >= 300 || h.markUnavailableFromAPI(body) {
 		return nil, false
 	}
 
@@ -842,7 +878,7 @@ func (h *Handler) fetchTikTokDataFeed(headers, query map[string]string) (TikTokD
 	if isTikTokRateLimited(statusCode, body) {
 		return nil, true
 	}
-	if h.markUnavailableIfRemoved(body) {
+	if statusCode < 200 || statusCode >= 300 || h.markUnavailableFromAPI(body) {
 		return nil, false
 	}
 
@@ -878,9 +914,13 @@ func (h *Handler) fetchTikTokData(extraCookies string) (TikTokData, bool) {
 	if data != nil {
 		return data, false
 	}
+	if h.unavailableReason != "" {
+		return nil, false
+	}
 
 	data, feedRateLimited := h.fetchTikTokDataFeed(headers, queryParams)
 	if data != nil {
+		h.mediaUnavailable = false
 		return data, false
 	}
 
@@ -933,15 +973,15 @@ func (h *Handler) handleVideo(tikTokData TikTokData) ([]gotgbot.InputMedia, func
 	}
 
 	video := tikTokData.AwemeList[0].Video
-	videoURLs := video.PlayAddr.URLList
+	videoURLs := appendUniqueURLs(nil, video.PlayAddr.URLList...)
 
 	for _, br := range video.BitrateInfo {
-		videoURLs = append(videoURLs, br.PlayAddr.URLList...)
+		videoURLs = appendUniqueURLs(videoURLs, br.PlayAddr.URLList...)
 	}
 
 	var validURLs []string
 	for _, url := range videoURLs {
-		if url != "" && !strings.Contains(url, "www.tiktok.com") {
+		if !strings.Contains(url, "www.tiktok.com") {
 			validURLs = append(validURLs, url)
 		}
 	}

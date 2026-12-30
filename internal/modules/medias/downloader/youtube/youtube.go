@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -229,7 +230,7 @@ func isNonRetryableStreamError(err error) bool {
 	var statusErr youtubedl.ErrUnexpectedStatusCode
 	if errors.As(err, &statusErr) {
 		code := int(statusErr)
-		return code == http.StatusForbidden || code == http.StatusNotFound || code == http.StatusGone
+		return code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusNotFound || code == http.StatusGone
 	}
 	return false
 }
@@ -333,38 +334,73 @@ func downloadAndMerge(youtubeClient *youtubedl.Client, video *youtubedl.Video, v
 }
 
 func IsAgeRestrictedError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, youtubedl.ErrLoginRequired) {
 		return false
 	}
-	if errors.Is(err, youtubedl.ErrLoginRequired) {
-		return true
+	var playErr *youtubedl.ErrPlayabiltyStatus
+	if errors.As(err, &playErr) {
+		switch playErr.Status {
+		case "AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED", "AGE_RESTRICTED":
+			return true
+		}
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "confirm your age") || strings.Contains(msg, "age restriction")
+	msg := playabilityReason(err)
+	return strings.Contains(msg, "confirm your age") || strings.Contains(msg, "verify your age") ||
+		strings.Contains(msg, "age restriction") || strings.Contains(msg, "age-restricted")
 }
 
 func IsGeoBlockedError(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
+	msg := playabilityReason(err)
 	return strings.Contains(msg, "not made this video available in your country") ||
 		strings.Contains(msg, "not available in your country")
 }
 
 func IsUnavailableError(err error) bool {
-	if err == nil || IsAgeRestrictedError(err) || IsGeoBlockedError(err) || isBotCheckError(err) {
+	if err == nil || errors.Is(err, youtubedl.ErrLoginRequired) || IsAgeRestrictedError(err) || IsGeoBlockedError(err) || isBotCheckError(err) {
 		return false
 	}
-	if errors.Is(err, youtubedl.ErrVideoPrivate) {
+	if isPrivateVideoError(err) {
 		return true
 	}
+	msg := playabilityReason(err)
+	if strings.Contains(msg, "try again") || strings.Contains(msg, "temporarily unavailable") {
+		return false
+	}
+	return strings.HasPrefix(msg, "video unavailable") || strings.HasPrefix(msg, "this video is unavailable") ||
+		strings.HasPrefix(msg, "this video is no longer available") || strings.HasPrefix(msg, "this video has been removed") ||
+		strings.HasPrefix(msg, "this video does not exist")
+}
+
+func playabilityReason(err error) string {
 	var playErr *youtubedl.ErrPlayabiltyStatus
 	if errors.As(err, &playErr) {
-		return playErr.Status == "UNPLAYABLE" || playErr.Status == "ERROR"
+		return strings.ToLower(strings.TrimSpace(playErr.Reason))
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "video unavailable") || strings.Contains(msg, "this video is unavailable")
+	return strings.ToLower(strings.TrimSpace(err.Error()))
+}
+
+func isPrivateVideoError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, youtubedl.ErrVideoPrivate) || errors.Is(err, downloader.ErrPrivateMedia) {
+		return true
+	}
+	msg := playabilityReason(err)
+	return msg == "private video" || msg == "private video." || msg == "this video is private" || strings.HasPrefix(msg, "this video is private.")
+}
+
+func shouldTryDirectVideo(err error) bool {
+	var playErr *youtubedl.ErrPlayabiltyStatus
+	return isBotCheckError(err) || IsGeoBlockedError(err) || IsUnavailableError(err) ||
+		(errors.As(err, &playErr) && (playErr.Status == "UNPLAYABLE" || playErr.Status == "ERROR"))
+}
+
+func isTerminalVideoRestriction(err error) bool {
+	return isPrivateVideoError(err) || IsAgeRestrictedError(err)
 }
 
 func isBotCheckError(err error) bool {
@@ -401,9 +437,6 @@ func fetchVideoAcrossClients(videoURL string, getClient func(fresh bool) (*youtu
 		}
 
 		lastVideo, lastClient, lastErr = video, ytClient, err
-		if IsAgeRestrictedError(err) {
-			return video, ytClient, err
-		}
 		if isBotCheckError(err) {
 			slog.Info("YouTube bot check triggered, retrying with fallback client", "URL", videoURL, "Client", profile)
 			continue
@@ -427,17 +460,20 @@ func getVideoWithProfiles(videoURL string, primaryProfiles, directProfiles []str
 	}
 
 	video, ytClient, err := fetchVideoAcrossClients(videoURL, primaryClientFn, primaryProfiles)
-	if err == nil || IsAgeRestrictedError(err) {
+	if err == nil || isTerminalVideoRestriction(err) {
 		return video, ytClient, err
 	}
 
-	if len(config.Socks5Proxies) > 0 && (isBotCheckError(err) || IsGeoBlockedError(err) || IsUnavailableError(err)) {
+	if len(config.Socks5Proxies) > 0 && shouldTryDirectVideo(err) {
 		invalidateYoutubeClient()
 		slog.Info("Retrying YouTube video via direct connection", "URL", videoURL, "Reason", err.Error())
+		directClientFailed := false
 		directVideo, directClient, directErr := fetchVideoAcrossClients(videoURL, func(_ bool) (*youtubedl.Client, error) {
-			return createDirectYoutubeClient()
+			client, err := createDirectYoutubeClient()
+			directClientFailed = directClientFailed || err != nil || client == nil
+			return client, err
 		}, directProfiles)
-		if directErr == nil || IsAgeRestrictedError(directErr) {
+		if directErr == nil || isTerminalVideoRestriction(directErr) {
 			return directVideo, directClient, directErr
 		}
 		if isBotCheckError(directErr) || IsGeoBlockedError(directErr) {
@@ -445,11 +481,11 @@ func getVideoWithProfiles(videoURL string, primaryProfiles, directProfiles []str
 				return invidiousVideo, nil, nil
 			}
 		}
-		if isBotCheckError(directErr) {
+		if isBotCheckError(directErr) && (directClientFailed || !slices.Equal(directProfiles, ytFallbackProfiles)) {
 			fbVideo, fbClient, fbErr := fetchVideoAcrossClients(videoURL, func(_ bool) (*youtubedl.Client, error) {
 				return createDirectYoutubeClient()
 			}, ytFallbackProfiles)
-			if fbErr == nil || IsAgeRestrictedError(fbErr) {
+			if fbErr == nil || isTerminalVideoRestriction(fbErr) {
 				return fbVideo, fbClient, fbErr
 			}
 		}
@@ -464,7 +500,7 @@ func getVideoWithProfiles(videoURL string, primaryProfiles, directProfiles []str
 			return invidiousVideo, nil, nil
 		}
 		fbVideo, fbClient, fbErr := fetchVideoAcrossClients(videoURL, primaryClientFn, ytFallbackProfiles)
-		if fbErr == nil || IsAgeRestrictedError(fbErr) {
+		if fbErr == nil || isTerminalVideoRestriction(fbErr) {
 			return fbVideo, fbClient, fbErr
 		}
 	}
@@ -482,11 +518,20 @@ func getFallbackVideo(videoURL string) (*youtubedl.Video, *youtubedl.Client, err
 		video, ytClient, err := fetchVideoAcrossClients(videoURL, func(_ bool) (*youtubedl.Client, error) {
 			return createDirectYoutubeClient()
 		}, ytDirectProfiles)
-		if err == nil {
-			return video, ytClient, nil
+		if err == nil || isTerminalVideoRestriction(err) {
+			return video, ytClient, err
 		}
 	}
 	return getVideoWithProfiles(videoURL, ytDirectProfiles, ytFallbackProfiles)
+}
+
+func canRefreshVideo(err error) bool {
+	switch downloader.ClassifyMediaError(err) {
+	case downloader.MediaErrorDiskSpace, downloader.MediaErrorTooLarge, downloader.MediaErrorCanceled:
+		return false
+	default:
+		return true
+	}
 }
 
 func Downloader(callbackData []string) (*os.File, func(), *youtubedl.Video, error) {
@@ -508,8 +553,7 @@ func Downloader(callbackData []string) (*os.File, func(), *youtubedl.Video, erro
 		}
 		mergedFile, mergedCleanup, err := downloadAndMerge(youtubeClient, video, format, audioFormat)
 		if err != nil {
-			var diskErr *downloader.DiskSpaceError
-			if !errors.As(err, &diskErr) {
+			if canRefreshVideo(err) {
 				if fbVideo, fbClient, fbErr := getFallbackVideo(callbackData[1]); fbErr == nil {
 					if fbFormat, fErr := getVideoFormat(fbVideo, itag); fErr == nil {
 						if fbAudio, aErr := GetAudioFormat(fbVideo); aErr == nil {
@@ -530,8 +574,7 @@ func Downloader(callbackData []string) (*os.File, func(), *youtubedl.Video, erro
 
 	mediaFile, cleanup, err := downloadStreamToFile(youtubeClient, video, format)
 	if err != nil {
-		var diskErr *downloader.DiskSpaceError
-		if !errors.As(err, &diskErr) {
+		if canRefreshVideo(err) {
 			if fbVideo, fbClient, fbErr := getFallbackVideo(callbackData[1]); fbErr == nil {
 				if fbFormat, fErr := getVideoFormat(fbVideo, itag); fErr == nil {
 					if retryFile, retryCleanup, retryErr := downloadStreamToFile(fbClient, fbVideo, fbFormat); retryErr == nil {
@@ -612,25 +655,7 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 
 	video, youtubeClient, err := GetVideo(videoURL)
 	if err != nil {
-		if IsAgeRestrictedError(err) {
-			slog.Info("Age restricted YouTube video", "URL", videoURL)
-			return downloader.PostInfo{ID: videoID, Status: downloader.PostUnavailable, UnavailableReason: "age-restricted", Err: err}
-		}
-		if IsGeoBlockedError(err) {
-			slog.Info("Geo-blocked YouTube video", "URL", videoURL)
-			return downloader.PostInfo{ID: videoID, Status: downloader.PostUnavailable, UnavailableReason: "geoblocked", Err: err}
-		}
-		if IsUnavailableError(err) {
-			slog.Info("Unavailable YouTube video", "URL", videoURL, "Error", err.Error())
-			if errors.Is(err, youtubedl.ErrVideoPrivate) {
-				err = errors.Join(err, downloader.ErrPrivateMedia)
-			}
-			return downloader.PostInfo{ID: videoID, Status: downloader.PostUnavailable, Err: err}
-		}
-		slog.Error("Couldn't get video",
-			"URL", videoURL,
-			"Error", err.Error())
-		return youtubeErrorPost(videoURL, videoID, err)
+		return VideoLookupFailure(videoURL, err)
 	}
 
 	key := downloader.NewMediaCacheKey(downloader.CacheYouTube, video.ID)
@@ -654,8 +679,7 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 
 	mergedFile, mergedCleanup, err := downloadAndMerge(youtubeClient, video, format, audioFormat)
 	if err != nil {
-		kind := downloader.ClassifyMediaError(err)
-		if kind != downloader.MediaErrorDiskSpace && kind != downloader.MediaErrorTooLarge && kind != downloader.MediaErrorCanceled {
+		if canRefreshVideo(err) {
 			if fbVideo, fbClient, fbErr := getFallbackVideo(videoURL); fbErr == nil {
 				fbStream := GetBestQualityVideoStream(fbVideo.Formats.Type("video/mp4"))
 				if fbFormat, fErr := getVideoFormat(fbVideo, fbStream.ItagNo); fErr == nil {
@@ -688,6 +712,25 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 		Caption: fmt.Sprintf("<b>%s:</b> %s", html.EscapeString(video.Author), html.EscapeString(video.Title)),
 		Cleanup: mergedCleanup,
 	}, false))
+}
+
+func VideoLookupFailure(videoURL string, err error) downloader.PostInfo {
+	videoID, idErr := youtubedl.ExtractVideoID(videoURL)
+	if idErr != nil {
+		return downloader.NewErrorPostInfo("", errors.Join(idErr, downloader.ErrUnsupportedMedia))
+	}
+	switch {
+	case isPrivateVideoError(err):
+		return downloader.NewErrorPostInfo(videoID, errors.Join(err, downloader.ErrPrivateMedia))
+	case IsAgeRestrictedError(err):
+		return downloader.PostInfo{ID: videoID, Status: downloader.PostUnavailable, UnavailableReason: "age-restricted", Err: err}
+	case IsGeoBlockedError(err):
+		return downloader.PostInfo{ID: videoID, Status: downloader.PostUnavailable, UnavailableReason: "geoblocked", Err: err}
+	case IsUnavailableError(err):
+		return downloader.PostInfo{ID: videoID, Status: downloader.PostUnavailable, Err: err}
+	default:
+		return youtubeErrorPost(videoURL, videoID, err)
+	}
 }
 
 func youtubeErrorPost(videoURL, videoID string, err error) downloader.PostInfo {

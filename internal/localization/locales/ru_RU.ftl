@@ -218,7 +218,7 @@ medias-help =
 youtube-no-url =
     Укажите корректную ссылку на YouTube для скачивания.
     <b>Пример:</b> <code>/ytdl https://youtu.be/dQw4w9WgXcQ</code>
-youtube-invalid-url = Эта ссылка на YouTube не существует или видео является приватным.
+youtube-invalid-url = Некорректная ссылка на YouTube.
 youtube-video-info =
     <b>Название:</b> { $title }
     <b>Автор:</b> { $author }

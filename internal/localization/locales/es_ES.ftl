@@ -206,7 +206,7 @@ medias-help =
 youtube-no-url =
     Debes indicar un enlace válido de YouTube para descargar.
     <b>Ejemplo:</b> <code>/ytdl https://youtu.be/dQw4w9WgXcQ</code>
-youtube-invalid-url = Ese enlace de YouTube no existe o es un video privado.
+youtube-invalid-url = Este enlace de YouTube no es válido.
 youtube-video-info =
     <b>Título:</b> { $title }
     <b>Autor:</b> { $author }
