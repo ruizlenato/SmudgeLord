@@ -109,15 +109,13 @@ type FxTwitterAPIData struct {
 }
 
 type FxTwitterTweet struct {
-	ID     string          `json:"id"`
-	Type   string          `json:"type"`
-	Reason string          `json:"reason"`
-	Text   string          `json:"text"`
-	Author FxTwitterAuthor `json:"author"`
-	Media  *struct {
-		All []FxTwitterMedia `json:"all"`
-	} `json:"media,omitempty"`
-	Quote *FxTwitterTweet `json:"quote,omitempty"`
+	ID     string              `json:"id"`
+	Type   string              `json:"type"`
+	Reason string              `json:"reason"`
+	Text   string              `json:"text"`
+	Author FxTwitterAuthor     `json:"author"`
+	Media  *FxTwitterMediaList `json:"media,omitempty"`
+	Quote  *FxTwitterTweet     `json:"quote,omitempty"`
 }
 
 type FxTwitterAuthor struct {
@@ -125,7 +123,12 @@ type FxTwitterAuthor struct {
 	ScreenName string `json:"screen_name"`
 }
 
+type FxTwitterMediaList struct {
+	All []FxTwitterMedia `json:"all"`
+}
+
 type FxTwitterMedia struct {
+	saveVariants []videoVariantRef
 	URL          string            `json:"url"`
 	ThumbnailURL string            `json:"thumbnail_url"`
 	Width        int               `json:"width"`

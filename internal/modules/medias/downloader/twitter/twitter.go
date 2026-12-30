@@ -77,7 +77,7 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 		}
 		failure = post.Err
 	}
-	for _, fetch := range []func() *FxTwitterAPIData{handler.getFxTwitterData, handler.getVxTwitterData} {
+	for _, fetch := range []func() *FxTwitterAPIData{handler.getFxTwitterData, handler.getVxTwitterData, handler.getSaveTwitterData} {
 		if err := lifecycle.ShutdownContext().Err(); err != nil {
 			return downloader.NewErrorPostInfo(handler.postID, err)
 		}
@@ -632,9 +632,7 @@ func (t VxTwitterTweet) toFxTwitterTweet() FxTwitterTweet {
 				Type:         mediaType,
 			})
 		}
-		tweet.Media = &struct {
-			All []FxTwitterMedia `json:"all"`
-		}{All: medias}
+		tweet.Media = &FxTwitterMediaList{All: medias}
 	}
 
 	if t.QRT != nil && t.QRT.TweetID != "" {
@@ -707,6 +705,9 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 
 func (h *Handler) downloadFxMedia(twitterMedia FxTwitterMedia, index int) (gotgbot.InputMedia, func(), error) {
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Twitter_%s_%s_%d", h.username, h.postID, index))
+	if len(twitterMedia.saveVariants) > 0 {
+		return h.downloadSaveVideo(twitterMedia.saveVariants, filename)
+	}
 	if twitterMedia.Type == "video" {
 		videoURL, err := h.selectVideoVariant(videoVariantRefsFromFx(twitterMedia))
 		if err != nil {
@@ -877,6 +878,9 @@ func getTweetCaption(twitterData *TwitterAPIData) string {
 func getFxTweetCaption(twitterData *FxTwitterAPIData) string {
 	const maxQuotedTextRunes = 248
 
+	if twitterData.Tweet.Author.ScreenName == "" {
+		return escapeText(twitterData.Tweet.Text)
+	}
 	var caption strings.Builder
 
 	fmt.Fprintf(&caption, "<b><a href=\"https://x.com/%s\">%s</a> (<code>@%s</code>)</b>:\n%s",
