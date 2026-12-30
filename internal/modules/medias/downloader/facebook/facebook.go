@@ -452,10 +452,7 @@ func resolveShortLink(url string) string {
 }
 
 func resolveRedirectURL(targetURL string) string {
-	resp, err := httpclient.RetryWithBackoff(
-		func() (*http.Response, error) { return shortLinkClient.Get(targetURL) },
-		3, time.Second, 5*time.Second, 2,
-	)
+	resp, err := downloader.ResolveRedirect(shortLinkClient, targetURL)
 	if err != nil {
 		return ""
 	}
@@ -514,7 +511,7 @@ func getFacebookSessionClient(forceRefresh bool) (*http.Client, error) {
 		Timeout: 30 * time.Second,
 	}
 
-	req, err := http.NewRequest("GET", "https://www.facebook.com/", nil)
+	req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), http.MethodGet, "https://www.facebook.com/", nil)
 	if err != nil {
 		return nil, fmt.Errorf("homepage request failed: %w", err)
 	}
@@ -533,25 +530,29 @@ func getFacebookSessionClient(forceRefresh bool) (*http.Client, error) {
 
 func fetchPage(targetURL string) (string, error) {
 	const maxAttempts = 3
-
+	ctx := lifecycle.ShutdownContext()
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err := lifecycle.Wait(ctx, time.Duration(attempt-1)*time.Second); err != nil {
+			return "", err
+		}
 		client, err := getFacebookSessionClient(attempt > 1)
 		if err != nil {
 			if attempt == maxAttempts {
 				return "", err
 			}
-			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
 
-		req, _ := http.NewRequest("GET", targetURL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			return "", err
+		}
 		setFacebookBrowserHeaders(req)
 		resp, err := client.Do(req)
 		if err != nil {
 			if attempt == maxAttempts {
 				return "", fmt.Errorf("page request failed: %w", err)
 			}
-			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
 
@@ -561,7 +562,6 @@ func fetchPage(targetURL string) (string, error) {
 			if attempt == maxAttempts {
 				return "", fmt.Errorf("failed to read page: %w", err)
 			}
-			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
 
@@ -570,7 +570,6 @@ func fetchPage(targetURL string) (string, error) {
 				return "", fmt.Errorf("page too small (%d bytes), likely blocked", len(body))
 			}
 			slog.Debug("Facebook: page too small, retrying", "URL", targetURL, "Attempt", attempt, "Size", len(body))
-			time.Sleep(time.Duration(attempt) * time.Second)
 			continue
 		}
 

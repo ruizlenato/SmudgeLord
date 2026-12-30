@@ -450,7 +450,9 @@ func fetchStreamWithRetry(media string) (io.ReadCloser, func(), error) {
 		if err != nil {
 			lastErr = err
 			if attempt < maxAttempts-1 {
-				time.Sleep(time.Duration(1<<attempt) * time.Second)
+				if err := lifecycle.Wait(lifecycle.ShutdownContext(), time.Duration(1<<attempt)*time.Second); err != nil {
+					return nil, nil, err
+				}
 				continue
 			}
 			break

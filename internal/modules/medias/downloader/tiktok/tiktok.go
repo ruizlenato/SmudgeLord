@@ -239,7 +239,9 @@ func (h *Handler) setPostID(url string) bool {
 			return true
 		}
 
-		time.Sleep(time.Duration(attempt) * 300 * time.Millisecond)
+		if attempt < maxResolveAttempts && lifecycle.Wait(lifecycle.ShutdownContext(), time.Duration(attempt)*300*time.Millisecond) != nil {
+			return false
+		}
 	}
 
 	return false
@@ -413,7 +415,10 @@ func (h *Handler) scrapeWebData() {
 	h.webURL = webURL
 
 	fetchWebpage := func() ([]byte, *http.Response, error) {
-		req, _ := http.NewRequest("GET", webURL, nil)
+		req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), http.MethodGet, webURL, nil)
+		if err != nil {
+			return nil, nil, err
+		}
 		req.Header.Set("User-Agent", WebUserAgent)
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 		req.Header.Set("Referer", "https://www.tiktok.com/")

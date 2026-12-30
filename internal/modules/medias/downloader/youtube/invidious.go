@@ -118,10 +118,8 @@ func fetchInvidiousVideo(videoID string) (*youtubedl.Video, string, error) {
 			return nil, "", err
 		}
 		if attempt > 1 {
-			select {
-			case <-ctx.Done():
-				return nil, "", ctx.Err()
-			case <-time.After(invidiousRetryDelay):
+			if err := lifecycle.Wait(ctx, invidiousRetryDelay); err != nil {
+				return nil, "", err
 			}
 		}
 
@@ -687,12 +685,8 @@ func fetchInvidiousRange(ctx context.Context, streamURL string, from, to int64, 
 		}
 
 		if attempt < invidiousChunkRetries-1 {
-			timer := time.NewTimer(invidiousChunkRetryDelay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, ctx.Err()
-			case <-timer.C:
+			if err := lifecycle.Wait(ctx, invidiousChunkRetryDelay); err != nil {
+				return nil, err
 			}
 		}
 	}

@@ -206,3 +206,11 @@ func BuildAbsoluteURL(base *url.URL, uri string) string {
 	}
 	return fmt.Sprintf("%s://%s%s/%s", base.Scheme, base.Host, path.Dir(base.Path), uri)
 }
+
+func ResolveRedirect(client *http.Client, targetURL string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	return httpclient.RetryWithBackoffContext(req.Context(), func(ctx context.Context) (*http.Response, error) { return client.Do(req.Clone(ctx)) }, 3, time.Second, 5*time.Second, 2)
+}

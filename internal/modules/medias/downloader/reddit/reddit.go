@@ -196,10 +196,7 @@ func resolveRedditShortURL(rawURL string) (string, error) {
 		},
 	}
 
-	resp, err := httpclient.RetryWithBackoff(
-		func() (*http.Response, error) { return client.Get(parsed.String()) },
-		3, time.Second, 5*time.Second, 2,
-	)
+	resp, err := downloader.ResolveRedirect(client, parsed.String())
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve redirect: %w", err)
 	}
@@ -267,11 +264,18 @@ func (h *Handler) getRedlibData() ([]gotgbot.InputMedia, string, bool, func()) {
 	}
 	ordered = append(ordered, cooledDown...)
 
+	ctx := lifecycle.ShutdownContext()
 	for _, instance := range ordered {
+		if ctx.Err() != nil {
+			break
+		}
 		targetURL := fmt.Sprintf("%s/r/%s/comments/%s", instance, h.subreddit, h.postID)
 
 		response, err := h.fetchRedlibInstance(targetURL, instance)
 		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			redlibCooldowns.Set(instance, redlibInstanceCooldown)
 			slog.Info("Redlib instance failed, trying next", "instance", instance, "post", postRef, "error", err.Error())
 			continue
@@ -330,7 +334,7 @@ func (h *Handler) getRedlibData() ([]gotgbot.InputMedia, string, bool, func()) {
 
 func (h *Handler) fetchRedlibInstance(targetURL, instance string) (*http.Response, error) {
 	clients := getRedlibClients(instance)
-	req, err := http.NewRequest("GET", targetURL, nil)
+	req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("request build failed: %w", err)
 	}

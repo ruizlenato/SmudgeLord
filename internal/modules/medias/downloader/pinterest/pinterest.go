@@ -111,6 +111,7 @@ func (h *Handler) resolveShortLink(shortID string) string {
 }
 
 func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func(), error) {
+	ctx := lifecycle.ShutdownContext()
 	var lastBody []byte
 	var lastFetchErr error
 
@@ -120,7 +121,9 @@ func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func(), error) {
 			lastFetchErr = err
 			slog.Info("Failed to fetch Pinterest pin page", "Post", h.postID, "Attempt", attempt, "Error", err.Error())
 			if attempt < pinFetchAttempts {
-				time.Sleep(time.Duration(attempt) * pinFetchDelay)
+				if err := lifecycle.Wait(ctx, time.Duration(attempt)*pinFetchDelay); err != nil {
+					return nil, "", nil, err
+				}
 			}
 			continue
 		}
@@ -134,7 +137,9 @@ func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func(), error) {
 		}
 
 		if attempt < pinFetchAttempts {
-			time.Sleep(pinFetchDelay)
+			if err := lifecycle.Wait(ctx, pinFetchDelay); err != nil {
+				return nil, "", nil, err
+			}
 		}
 	}
 
