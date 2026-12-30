@@ -39,6 +39,11 @@ var (
 		"content-type":              "application/json",
 	}
 
+	embedAPIHeaders = map[string]string{
+		"User-Agent": "SmudgeLord/1.0",
+		"Accept":     "application/json",
+	}
+
 	postIDRegex = regexp.MustCompile(`.*(?:twitter|x).com/.+status/([A-Za-z0-9]+)`)
 )
 
@@ -519,7 +524,7 @@ func (h *Handler) getFxTwitterData() *FxTwitterAPIData {
 
 	response, err := retryCaller.Request(fxTwitterAPIURL+h.postID, httpclient.RequestParams{
 		Method:  "GET",
-		Headers: downloader.GenericHeaders,
+		Headers: embedAPIHeaders,
 	})
 	if err != nil || response.Body == nil {
 		return nil
@@ -544,7 +549,7 @@ func (h *Handler) getVxTwitterData() *FxTwitterAPIData {
 
 	response, err := retryCaller.Request(vxTwitterAPIURL+h.postID, httpclient.RequestParams{
 		Method:  "GET",
-		Headers: downloader.GenericHeaders,
+		Headers: embedAPIHeaders,
 	})
 	if err != nil || response.Body == nil {
 		return nil
