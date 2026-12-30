@@ -236,7 +236,7 @@ func decodeMediaCache(postID, cached string) (PostInfo, error) {
 		return PostInfo{}, fmt.Errorf("couldn't unmarshal medias JSON: %w", err)
 	}
 	hasArticle := medias.Article != ""
-	if hasArticle != (len(medias.ArticleMedias) > 0) || (hasArticle && strings.TrimSpace(medias.Article) == "") {
+	if (!hasArticle && len(medias.ArticleMedias) > 0) || (hasArticle && len(medias.Medias) > 0 && len(medias.ArticleMedias) == 0) || (hasArticle && strings.TrimSpace(medias.Article) == "") {
 		return PostInfo{}, errors.New("inconsistent cached article")
 	}
 	if len(medias.Medias) == 0 && !hasArticle {
@@ -274,8 +274,8 @@ func decodeMediaCache(postID, cached string) (PostInfo, error) {
 		Caption:     medias.Caption,
 		InvertMedia: medias.InvertMedia,
 		Article:     articleContent,
-	}, len(inputMedias) != len(medias.Medias) || medias.Article != "" && articleContent == nil)
-	if !post.Deliverable() {
+	}, false)
+	if post.Status != PostReady {
 		return post, ErrNoCacheableMedia
 	}
 	return post, nil

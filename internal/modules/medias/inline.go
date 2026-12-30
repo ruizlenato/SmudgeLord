@@ -98,7 +98,7 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	_, _ = b.DeleteMessageWithContext(context.Background(), uploaded.Chat.Id, uploaded.MessageId, nil)
 	var media gotgbot.InputMedia
-	if uploaded.Photo != nil {
+	if len(uploaded.Photo) > 0 {
 		media = &gotgbot.InputMediaPhoto{
 			Media:                 gotgbot.InputFileByID(uploaded.Photo[0].FileId),
 			Caption:               postInfo.Caption,
@@ -155,7 +155,7 @@ func uploadMediaToLogChannel(ctx context.Context, b *gotgbot.Bot, media gotgbot.
 			ShowCaptionAboveMedia: invert,
 		})
 	default:
-		return nil, fmt.Errorf("unsupported media type: %T", media)
+		return nil, fmt.Errorf("%w type: %T", downloader.ErrUnsupportedMedia, media)
 	}
 }
 

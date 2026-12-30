@@ -281,7 +281,7 @@ func openMediaResponse(ctx context.Context, mediaURL string, response *http.Resp
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("unexpected status %d fetching %s", response.StatusCode, mediaURL)
+		return nil, &HTTPStatusError{Code: response.StatusCode, URL: mediaURL}
 	}
 	return body, nil
 }

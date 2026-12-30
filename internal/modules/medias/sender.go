@@ -35,11 +35,14 @@ func isTransientNetworkError(err error) bool {
 	if err == nil {
 		return false
 	}
+	switch downloader.ClassifyMediaError(err) {
+	case downloader.MediaErrorCanceled, downloader.MediaErrorAuth, downloader.MediaErrorRateLimit, downloader.MediaErrorTooLarge, downloader.MediaErrorDiskSpace, downloader.MediaErrorUnsupported, downloader.MediaErrorPrivate:
+		return false
+	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	errMsg := strings.ToLower(err.Error())
-	transientPatterns := []string{
+	return telegram.ErrorContains(err,
 		"eof",
 		"connection reset",
 		"broken pipe",
@@ -51,13 +54,7 @@ func isTransientNetworkError(err error) bool {
 		"bad gateway",
 		"service unavailable",
 		"gateway timeout",
-	}
-	for _, pattern := range transientPatterns {
-		if strings.Contains(errMsg, pattern) {
-			return true
-		}
-	}
-	return false
+	)
 }
 
 func openLinkKeyboard(text, url string) gotgbot.InlineKeyboardMarkup {
@@ -98,7 +95,7 @@ func sendSingleMedia(
 			ReplyMarkup:           &keyboard,
 		})
 	default:
-		return nil, fmt.Errorf("unsupported media type: %T", media)
+		return nil, fmt.Errorf("%w type: %T", downloader.ErrUnsupportedMedia, media)
 	}
 }
 
@@ -107,10 +104,12 @@ func sendWithReusableMedia[T any](
 	msg *gotgbot.Message,
 	cost int,
 	showChatAction bool,
+	allowFallback bool,
 	original T,
 	reuse func() (T, bool),
 	send func(T) ([]gotgbot.Message, error),
 ) ([]gotgbot.Message, error) {
+	var reusedErr error
 	wait := func() {
 		waitForMediaSendSlot(msg.Chat.Id, telegram.IsGroupLikeChat(msg.Chat.Type), cost)
 		waitForGlobalSlot()
@@ -129,15 +128,20 @@ func sendWithReusableMedia[T any](
 	}
 	if available {
 		sent, err := send(reused)
-		if len(sent) > 0 || !telegram.IsRejectedFileID(err) {
+		if !allowFallback || len(sent) > 0 || !telegram.IsRejectedFileID(err) {
 			return sent, err
 		}
+		reusedErr = err
 		wait()
 		if showChatAction {
 			chatAction()
 		}
 	}
-	return send(original)
+	sent, err := send(original)
+	if reusedErr != nil && err != nil {
+		err = errors.Join(reusedErr, err)
+	}
+	return sent, err
 }
 
 func sendMediaBatch(
@@ -151,13 +155,13 @@ func sendMediaBatch(
 	if len(postInfo.Medias) == 1 {
 		buttonText := i18n("open-link", map[string]any{"service": postInfo.Service})
 		wrote, err := sendSingleMedia(b, ctx, postInfo.Medias[0], url, buttonText)
-		if err != nil {
+		if wrote == nil {
+			if err == nil {
+				err = errors.New("missing sent media message")
+			}
 			return nil, err
 		}
-		if wrote == nil {
-			return nil, errors.New("missing sent media message")
-		}
-		return []gotgbot.Message{*wrote}, nil
+		return []gotgbot.Message{*wrote}, err
 	}
 	normalizeShowCaptionAboveMedia(postInfo.Medias)
 	return b.SendMediaGroupWithContext(context.Background(), ctx.EffectiveMessage.Chat.Id, postInfo.Medias, &gotgbot.SendMediaGroupOpts{
@@ -189,7 +193,7 @@ func (f *downloadFlight) sendAsArticle(
 	i18n func(string, ...map[string]any) string,
 ) ([]gotgbot.Message, error) {
 	if ctx.EffectiveMessage == nil {
-		return nil, fmt.Errorf("missing effective message")
+		return nil, errMissingDeliveryMessage
 	}
 	chatID := ctx.EffectiveMessage.Chat.Id
 
@@ -204,7 +208,7 @@ func (f *downloadFlight) sendAsArticle(
 	buttonText := i18n("open-link", map[string]any{"service": postInfo.Service})
 	keyboard := openLinkKeyboard(buttonText, url)
 
-	return sendWithReusableMedia(b, ctx.EffectiveMessage, 1, !isCachedRichMedia(mediaList), mediaList,
+	return sendWithReusableMedia(b, ctx.EffectiveMessage, 1, len(mediaList) > 0 && !isCachedRichMedia(mediaList), true, mediaList,
 		func() ([]gotgbot.InputRichMessageMedia, bool) { return f.reuseArticle(mediaList) },
 		func(media []gotgbot.InputRichMessageMedia) ([]gotgbot.Message, error) {
 			raw, err := b.RequestWithContext(context.Background(), "sendRichMessage", map[string]any{
@@ -222,6 +226,9 @@ func (f *downloadFlight) sendAsArticle(
 			var msg gotgbot.Message
 			if err := json.Unmarshal(raw, &msg); err != nil {
 				return nil, err
+			}
+			if msg.MessageId == 0 {
+				return nil, errors.New("missing sent article message ID")
 			}
 			return []gotgbot.Message{msg}, nil
 		})
@@ -252,35 +259,80 @@ func deleteLinkMessageIfEnabled(b *gotgbot.Bot, chat gotgbot.Chat, messageID int
 	}
 }
 
-func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string, showCaption bool) bool {
-	msg := ctx.EffectiveMessage
-	if msg == nil || !postInfo.Deliverable() {
-		return false
+type DeliveryStatus uint8
+
+const (
+	DeliveryFailed DeliveryStatus = iota
+	DeliveryComplete
+	DeliveryPartial
+	DeliverySkipped
+)
+
+type DeliveryResult struct {
+	Status   DeliveryStatus
+	Messages []gotgbot.Message
+	Err      error
+}
+
+func (result DeliveryResult) Complete() bool {
+	return result.Status == DeliveryComplete && len(result.Messages) > 0 && result.Err == nil
+}
+
+func undeliverablePost(post downloader.PostInfo) DeliveryResult {
+	status := DeliverySkipped
+	if post.Status == downloader.PostFailed {
+		status = DeliveryFailed
 	}
+	return DeliveryResult{Status: status, Err: post.Err}
+}
+
+var errMissingDeliveryMessage = errors.New("missing effective message")
+
+func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string, showCaption bool) DeliveryResult {
+	if ctx == nil || ctx.EffectiveMessage == nil {
+		return DeliveryResult{Err: errMissingDeliveryMessage}
+	}
+	postInfo = postInfo.Normalized()
+	if !postInfo.Deliverable() {
+		return undeliverablePost(postInfo)
+	}
+	msg := ctx.EffectiveMessage
 	delivery := postInfo
-	var sent []gotgbot.Message
-	expected := len(postInfo.Medias)
+	result := DeliveryResult{Err: postInfo.Err}
+	var sendErr error
 	sentAsArticle := false
 	if len(postInfo.Medias) > 0 && !telegram.IsPrivateChat(&msg.Chat) && !showCaption {
 		text := i18n("open-link", map[string]any{"service": postInfo.Service})
 		delivery.Caption = fmt.Sprintf("<a href='%s'>🔗 %s</a>", html.EscapeString(url), html.EscapeString(text))
 	} else if postInfo.Article != nil {
-		article, err := f.sendAsArticle(b, ctx, delivery, url, i18n)
-		if err != nil {
-			slog.Warn("Couldn't send media as article, falling back to traditional send", "postUrl", url, "error", err)
-		} else {
-			sent = article
-			expected = 1
-			sentAsArticle = true
+		result.Messages, sendErr = f.sendAsArticle(b, ctx, delivery, url, i18n)
+		if sendErr == nil && len(result.Messages) != 1 {
+			sendErr = fmt.Errorf("expected one article message, got %d", len(result.Messages))
 		}
+		sentAsArticle = len(result.Messages) > 0
 	}
 
-	if sent == nil {
-		sent = f.sendMediaBatches(b, ctx, delivery, url, i18n)
+	if !sentAsArticle && len(delivery.Medias) > 0 && !errors.Is(sendErr, context.Canceled) {
+		if sendErr != nil {
+			slog.Warn("Couldn't send media as article, falling back to traditional send", "postUrl", url, "error", sendErr)
+		}
+		var batchErr error
+		result.Messages, batchErr = f.sendMediaBatches(b, ctx, delivery, url, i18n)
+		if batchErr == nil && (postInfo.Article == nil || len(postInfo.Article.Media) <= len(postInfo.Medias)) {
+			sendErr = nil
+		} else {
+			sendErr = errors.Join(sendErr, batchErr)
+		}
 	}
-	complete := postInfo.Status == downloader.PostReady && expected > 0 && len(sent) == expected
-	if complete {
-		delivered, cacheable := f.publishDelivery(postInfo, sent, sentAsArticle)
+	result.Err = errors.Join(result.Err, sendErr)
+	if len(result.Messages) > 0 {
+		result.Status = DeliveryPartial
+		if result.Err == nil && postInfo.Status == downloader.PostReady {
+			result.Status = DeliveryComplete
+		}
+	}
+	if result.Complete() {
+		delivered, cacheable := f.publishDelivery(postInfo, result.Messages, sentAsArticle)
 		deleteLinkMessageIfEnabled(b, msg.Chat, msg.MessageId)
 		if cacheable {
 			if err := downloader.SetMediaCache(delivered, postInfo); err != nil && !errors.Is(err, downloader.ErrNoCacheableMedia) {
@@ -288,16 +340,21 @@ func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo do
 			}
 		}
 	}
-	return complete
+	return result
 }
 
-func (f *downloadFlight) sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string) []gotgbot.Message {
-	if ctx.EffectiveMessage == nil {
-		return nil
+func (f *downloadFlight) sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, url string, i18n func(string, ...map[string]any) string) ([]gotgbot.Message, error) {
+	if ctx == nil || ctx.EffectiveMessage == nil {
+		return nil, errMissingDeliveryMessage
 	}
 	const maxSendRetries = 3
 	var allSent []gotgbot.Message
+	var batchErrors []error
 	for i := 0; i < len(postInfo.Medias); i += 10 {
+		if err := lifecycle.ShutdownContext().Err(); err != nil {
+			batchErrors = append(batchErrors, err)
+			break
+		}
 		end := min(i+10, len(postInfo.Medias))
 		batch := postInfo
 		batch.Medias = make([]gotgbot.InputMedia, end-i)
@@ -321,10 +378,11 @@ func (f *downloadFlight) sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, post
 
 		var sent []gotgbot.Message
 		var err error
+		var retryErrors []error
 		cachedBatch := isCachedMediaBatch(batch.Medias)
 		repairedPhotos := false
 		for attempt := 0; attempt <= maxSendRetries; attempt++ {
-			sent, err = sendWithReusableMedia(b, ctx.EffectiveMessage, len(batch.Medias), attempt == 0 && !cachedBatch, batch.Medias,
+			sent, err = sendWithReusableMedia(b, ctx.EffectiveMessage, len(batch.Medias), attempt == 0 && !cachedBatch, len(allSent) == 0, batch.Medias,
 				func() ([]gotgbot.InputMedia, bool) { return f.reuseBatch(batch.Medias, i) },
 				func(media []gotgbot.InputMedia) ([]gotgbot.Message, error) {
 					request := batch
@@ -334,17 +392,24 @@ func (f *downloadFlight) sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, post
 			if err == nil {
 				break
 			}
-			if len(sent) > 0 {
+			canRetry := len(allSent) == 0 && len(sent) == 0 && attempt < maxSendRetries
+			if errors.Is(err, context.Canceled) {
 				break
 			}
-			if retryAfter, isFlood := telegram.ParseFloodWaitText(err); isFlood {
-				handleFloodWait(ctx.EffectiveMessage.Chat.Id, retryAfter)
-				if attempt < maxSendRetries && rewindMediaBatch(batch.Medias) {
+			if retryAfter, isFlood := mediaFloodWait(err); isFlood {
+				if retryAfter > 0 {
+					handleFloodWait(ctx.EffectiveMessage.Chat.Id, retryAfter)
+				}
+				if retryAfter > 0 && canRetry && rewindMediaBatch(batch.Medias) {
+					retryErrors = append(retryErrors, err)
 					continue
 				}
 				break
 			}
-			if isTransientNetworkError(err) && attempt < maxSendRetries {
+			if !canRetry {
+				break
+			}
+			if isTransientNetworkError(err) {
 				if !rewindMediaBatch(batch.Medias) {
 					break
 				}
@@ -352,39 +417,58 @@ func (f *downloadFlight) sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, post
 				slog.Info("Transient network error, retrying",
 					"postUrl", url, "error", err, "attempt", attempt+1, "backoff", backoff)
 				if !sleepRetryOrShutdown(backoff) {
+					err = errors.Join(err, lifecycle.ShutdownContext().Err())
 					break
 				}
+				retryErrors = append(retryErrors, err)
 				continue
 			}
-			if !repairedPhotos && attempt < maxSendRetries && repairRejectedPhotos(batch.Medias, err) {
+			if !repairedPhotos && repairRejectedPhotos(batch.Medias, err) {
 				repairedPhotos = true
 				if !rewindMediaBatch(batch.Medias) {
 					break
 				}
 				slog.Info("Retrying with re-encoded photos", "postUrl", url, "error", err)
+				retryErrors = append(retryErrors, err)
 				continue
 			}
 			break
 		}
 
+		allSent = append(allSent, sent...)
+		if err == nil && len(sent) != len(batch.Medias) {
+			err = fmt.Errorf("expected %d messages, got %d", len(batch.Medias), len(sent))
+		}
 		if err != nil {
+			if len(retryErrors) > 0 {
+				err = errors.Join(append(retryErrors, err)...)
+			}
+			batchErrors = append(batchErrors, fmt.Errorf("media batch %d: %w", i/10+1, err))
+			if errors.Is(err, context.Canceled) {
+				break
+			}
 			if isChatUnavailableError(err) {
 				blockChat(ctx.EffectiveMessage.Chat.Id, err.Error())
-				return allSent
+				break
 			}
 			if isIgnorableMediaSendError(err) {
 				continue
 			}
 			slog.Error("Couldn't send media batch", "ChatID", ctx.EffectiveMessage.Chat.Id, "postUrl", url, "error", err.Error(), "batch", i/10+1)
-			continue
 		}
-		if len(sent) != len(batch.Medias) {
-			slog.Warn("Unexpected sent media count", "ChatID", ctx.EffectiveMessage.Chat.Id, "postUrl", url, "batch", i/10+1, "expected", len(batch.Medias), "sent", len(sent))
-			continue
-		}
-		allSent = append(allSent, sent...)
 	}
-	return allSent
+	return allSent, errors.Join(batchErrors...)
+}
+
+func mediaFloodWait(err error) (int, bool) {
+	seconds, limited := telegram.FloodWaitSeconds(err)
+	if seconds > 0 {
+		return int(seconds), true
+	}
+	if seconds, ok := telegram.ParseFloodWaitText(err); ok {
+		return seconds, true
+	}
+	return 0, limited
 }
 
 func sleepRetryOrShutdown(d time.Duration) bool {

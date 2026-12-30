@@ -70,15 +70,14 @@ func extractURL(text string) (string, bool) {
 }
 
 func processMedia(text string, opts downloader.Options) downloader.PostInfo {
-	var postInfo downloader.PostInfo
 	for _, handler := range mediaHandlers {
 		if handler.Pattern.MatchString(text) {
-			postInfo = handler.Handler(text, opts)
+			postInfo := handler.Handler(text, opts)
 			postInfo.Service = handler.Name
-			break
+			return postInfo.Normalized()
 		}
 	}
-	return postInfo.Normalized()
+	return downloader.NewErrorPostInfo("", downloader.ErrUnsupportedMedia)
 }
 
 func mediaDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
@@ -107,7 +106,10 @@ func mediaDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	return nil
 }
 
-func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(string, ...map[string]any) string, cfg database.ChatMediaConfig) bool {
+func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(string, ...map[string]any) string, cfg database.ChatMediaConfig) DeliveryResult {
+	if ctx == nil || ctx.EffectiveMessage == nil {
+		return DeliveryResult{Err: errMissingDeliveryMessage}
+	}
 	postInfo, flight, release, err := acquireSharedDelivery(lifecycle.ShutdownContext(), url, func() downloader.PostInfo {
 		return processMedia(url, downloader.Options{BotPremium: b.User.IsPremium})
 	})
@@ -115,17 +117,17 @@ func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(str
 		if !errors.Is(err, context.Canceled) {
 			slog.Error("Couldn't prepare shared media", "error", err)
 		}
-		return false
+		return DeliveryResult{Err: err}
 	}
 	defer release()
 
 	if !postInfo.Deliverable() {
 		handleNoMediaNotice(b, ctx, postInfo, i18n, cfg.Errors)
-		return false
+		return undeliverablePost(postInfo)
 	}
 
-	if len(postInfo.Medias) > 0 && !prepareCaption(&postInfo, url, i18n) {
-		return false
+	if len(postInfo.Medias) > 0 {
+		prepareCaption(&postInfo, url, i18n)
 	}
 
 	return flight.sendMedia(b, ctx, postInfo, url, i18n, cfg.Caption)

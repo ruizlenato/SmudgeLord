@@ -35,7 +35,12 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return postInfo
 	}
 
-	medias, caption, cleanup := handler.processMedia()
+	medias, caption, cleanup, err := handler.processMedia()
+	if err != nil {
+		post := downloader.NewErrorPostInfo(handler.postID, err)
+		post.Cleanup = cleanup
+		return post
+	}
 	if len(medias) == 0 && !handler.incomplete {
 		return downloader.PostInfo{ID: handler.postID, Status: downloader.PostNoMedia, Cleanup: cleanup}
 	}
@@ -105,7 +110,7 @@ func (h *Handler) resolveShortLink(shortID string) string {
 	return ""
 }
 
-func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func()) {
+func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func(), error) {
 	var lastBody []byte
 	var lastFetchErr error
 
@@ -123,9 +128,9 @@ func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func()) {
 
 		if pinData := h.extractPinData(htmlBody); pinData != nil {
 			if medias, cleanup := h.processPinMedia(pinData); medias != nil {
-				return medias, getCaption(pinData), cleanup
+				return medias, getCaption(pinData), cleanup, nil
 			}
-			return nil, "", nil
+			return nil, "", nil, nil
 		}
 
 		if attempt < pinFetchAttempts {
@@ -136,14 +141,14 @@ func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func()) {
 	if pinData := h.extractMetadataPinData(lastBody); pinData != nil {
 		if medias, cleanup := h.processPinMedia(pinData); medias != nil {
 			slog.Info("Pinterest pin data recovered from page metadata", "Post", h.postID)
-			return medias, getCaption(pinData), cleanup
+			return medias, getCaption(pinData), cleanup, nil
 		}
 	}
 
 	if pinData := h.fetchOEmbedPinData(); pinData != nil {
 		if medias, cleanup := h.processPinMedia(pinData); medias != nil {
 			slog.Info("Pinterest pin data recovered from oEmbed", "Post", h.postID)
-			return medias, getCaption(pinData), cleanup
+			return medias, getCaption(pinData), cleanup, nil
 		}
 	}
 
@@ -152,7 +157,10 @@ func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func()) {
 	} else {
 		slog.Error("Failed to extract Pinterest pin data", "Post", h.postID)
 	}
-	return nil, "", nil
+	if lastFetchErr != nil {
+		return nil, "", nil, lastFetchErr
+	}
+	return nil, "", nil, fmt.Errorf("could not extract Pinterest pin data")
 }
 
 func (h *Handler) fetchPinHTML() ([]byte, error) {
@@ -171,18 +179,20 @@ func (h *Handler) fetchPinHTML() ([]byte, error) {
 			Headers: headers,
 		},
 	)
-	if err != nil || response == nil || response.Body == nil {
+	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
+	if response == nil || response.Body == nil {
+		return nil, fmt.Errorf("missing Pinterest response body")
+	}
 	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, &downloader.HTTPStatusError{Code: response.StatusCode, URL: fmt.Sprintf("https://www.pinterest.com/pin/%s/", h.postID)}
+	}
 
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("unexpected status %d with %d bytes", response.StatusCode, len(body))
 	}
 
 	return body, nil

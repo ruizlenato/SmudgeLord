@@ -306,7 +306,7 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		Chat:      chat,
 		From:      &gotgbot.User{Id: ctx.CallbackQuery.From.Id},
 	}
-	if (*downloadFlight)(nil).sendMedia(b, ctx, postInfo, postURL, i18n, cfg.Caption) {
+	if result := (*downloadFlight)(nil).sendMedia(b, ctx, postInfo, postURL, i18n, cfg.Caption); result.Complete() {
 		success = true
 		_, _ = b.DeleteMessageWithContext(context.Background(), chat.Id, noticeMessageID, nil)
 	} else {

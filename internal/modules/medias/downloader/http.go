@@ -71,12 +71,15 @@ func FetchSizeFromURL(mediaURL string) (int64, error) {
 		Method:  "HEAD",
 		Headers: GenericHeaders,
 	})
-	if err != nil || response == nil {
+	if err != nil {
 		return -1, fmt.Errorf("head request error: %w", err)
+	}
+	if response == nil {
+		return -1, fmt.Errorf("missing HEAD response for %s", mediaURL)
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return -1, fmt.Errorf("unexpected status %d fetching size of %s", response.StatusCode, mediaURL)
+		return -1, &HTTPStatusError{Code: response.StatusCode, URL: mediaURL}
 	}
 
 	contentLength := response.Header.Get("Content-Length")

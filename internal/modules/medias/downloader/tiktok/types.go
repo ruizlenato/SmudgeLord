@@ -14,6 +14,7 @@ type Handler struct {
 	cookies          string
 	deviceID         string
 	mediaUnavailable bool
+	apiError         error
 }
 
 type TikTokData *struct {

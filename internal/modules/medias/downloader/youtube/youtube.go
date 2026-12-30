@@ -51,7 +51,7 @@ var (
 func getVideoFormat(video *youtubedl.Video, itag int) (*youtubedl.Format, error) {
 	formats := video.Formats.Itag(itag)
 	if len(formats) == 0 {
-		return nil, errors.New("invalid itag")
+		return nil, fmt.Errorf("%w: invalid itag", downloader.ErrUnsupportedMedia)
 	}
 
 	formatsWithAudio := formats.WithAudioChannels()
@@ -77,7 +77,7 @@ func GetAudioFormat(video *youtubedl.Video) (*youtubedl.Format, error) {
 		audioFormats = video.Formats.WithAudioChannels()
 	}
 	if len(audioFormats) == 0 {
-		return nil, errors.New("no audio format available")
+		return nil, fmt.Errorf("%w: no audio format available", downloader.ErrUnsupportedMedia)
 	}
 	for i := range audioFormats {
 		if audioFormats[i].AudioTrack != nil && audioFormats[i].AudioTrack.AudioIsDefault {
@@ -320,10 +320,7 @@ func downloadAndMerge(youtubeClient *youtubedl.Client, video *youtubedl.Video, v
 		if audioCleanup != nil {
 			audioCleanup()
 		}
-		if videoErr != nil {
-			return nil, nil, videoErr
-		}
-		return nil, nil, audioErr
+		return nil, nil, errors.Join(videoErr, audioErr)
 	}
 
 	mergedFile, mergedCleanup, err := downloader.MergeAudioVideoFiles(videoTmp.Name(), audioTmp.Name())
@@ -617,20 +614,23 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 	if err != nil {
 		if IsAgeRestrictedError(err) {
 			slog.Info("Age restricted YouTube video", "URL", videoURL)
-			return downloader.NewUnavailablePostInfoWithReason(videoID, "age-restricted")
+			return downloader.PostInfo{ID: videoID, Status: downloader.PostUnavailable, UnavailableReason: "age-restricted", Err: err}
 		}
 		if IsGeoBlockedError(err) {
 			slog.Info("Geo-blocked YouTube video", "URL", videoURL)
-			return downloader.NewUnavailablePostInfoWithReason(videoID, "geoblocked")
+			return downloader.PostInfo{ID: videoID, Status: downloader.PostUnavailable, UnavailableReason: "geoblocked", Err: err}
 		}
 		if IsUnavailableError(err) {
 			slog.Info("Unavailable YouTube video", "URL", videoURL, "Error", err.Error())
-			return downloader.NewUnavailablePostInfo(videoID)
+			if errors.Is(err, youtubedl.ErrVideoPrivate) {
+				err = errors.Join(err, downloader.ErrPrivateMedia)
+			}
+			return downloader.PostInfo{ID: videoID, Status: downloader.PostUnavailable, Err: err}
 		}
 		slog.Error("Couldn't get video",
 			"URL", videoURL,
 			"Error", err.Error())
-		return downloader.PostInfo{}
+		return youtubeErrorPost(videoURL, videoID, err)
 	}
 
 	key := downloader.NewMediaCacheKey(downloader.CacheYouTube, video.ID)
@@ -641,7 +641,7 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 	videoStream := GetBestQualityVideoStream(video.Formats.Type("video/mp4"))
 	format, err := getVideoFormat(video, videoStream.ItagNo)
 	if err != nil {
-		return downloader.PostInfo{}
+		return downloader.NewErrorPostInfo(video.ID, err)
 	}
 
 	audioFormat, err := GetAudioFormat(video)
@@ -649,13 +649,13 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 		slog.Error("Couldn't get audio format",
 			"URL", videoURL,
 			"Error", err.Error())
-		return downloader.PostInfo{}
+		return downloader.NewErrorPostInfo(video.ID, err)
 	}
 
 	mergedFile, mergedCleanup, err := downloadAndMerge(youtubeClient, video, format, audioFormat)
 	if err != nil {
-		var diskErr *downloader.DiskSpaceError
-		if !errors.As(err, &diskErr) {
+		kind := downloader.ClassifyMediaError(err)
+		if kind != downloader.MediaErrorDiskSpace && kind != downloader.MediaErrorTooLarge && kind != downloader.MediaErrorCanceled {
 			if fbVideo, fbClient, fbErr := getFallbackVideo(videoURL); fbErr == nil {
 				fbStream := GetBestQualityVideoStream(fbVideo.Formats.Type("video/mp4"))
 				if fbFormat, fErr := getVideoFormat(fbVideo, fbStream.ItagNo); fErr == nil {
@@ -673,7 +673,7 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 			"URL", videoURL,
 			"VideoID", video.ID,
 			"Error", err.Error())
-		return downloader.PostInfo{}
+		return youtubeErrorPost(videoURL, video.ID, err)
 	}
 
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-YouTube_%s_%s.mp4", video.Author, video.Title))
@@ -688,4 +688,12 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 		Caption: fmt.Sprintf("<b>%s:</b> %s", html.EscapeString(video.Author), html.EscapeString(video.Title)),
 		Cleanup: mergedCleanup,
 	}, false))
+}
+
+func youtubeErrorPost(videoURL, videoID string, err error) downloader.PostInfo {
+	var status youtubedl.ErrUnexpectedStatusCode
+	if errors.As(err, &status) {
+		err = errors.Join(err, &downloader.HTTPStatusError{Code: int(status), URL: videoURL})
+	}
+	return downloader.NewErrorPostInfo(videoID, err)
 }

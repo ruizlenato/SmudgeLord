@@ -154,15 +154,22 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		}
 
 		var cleanup func()
-		var incomplete bool
+		var downloadErr error
 
 		if slices.Contains([]int{2, 68, 150}, tikTokData.AwemeList[0].AwemeType) {
-			postInfo.Medias, cleanup, incomplete = handler.handleImages(tikTokData)
+			collection := handler.handleImages(tikTokData)
+			postInfo.Medias, cleanup, downloadErr = collection.Medias, collection.Cleanup, collection.FailureError()
 		} else {
-			postInfo.Medias, cleanup = handler.handleVideo(tikTokData)
+			postInfo.Medias, cleanup, downloadErr = handler.handleVideo(tikTokData)
+		}
+		if len(postInfo.Medias) == 0 && downloadErr != nil {
+			post := downloader.NewErrorPostInfo(handler.postID, downloadErr)
+			post.Cleanup = cleanup
+			return post
 		}
 		postInfo.Cleanup = downloader.CombineCleanups(cleanup)
-		return key.Bind(downloader.NewMediaPostInfo(postInfo, incomplete))
+		postInfo.Err = downloadErr
+		return key.Bind(downloader.NewMediaPostInfo(postInfo, downloadErr != nil))
 	}
 
 	if handler.mediaUnavailable {
@@ -170,7 +177,7 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	}
 
 	slog.Debug("TikTok: All extraction methods failed")
-	return downloader.NewNoMediaPostInfo(handler.postID)
+	return downloader.NewErrorPostInfo(handler.postID, handler.apiError)
 }
 
 func (h *Handler) setPostID(url string) bool {
@@ -338,6 +345,7 @@ func solveChallenge(challengeB64 string) (string, error) {
 
 func (h *Handler) getTikTokData() TikTokData {
 	h.mediaUnavailable = false
+	h.apiError = nil
 
 	if data, rateLimited := h.fetchTikTokData(""); data != nil {
 		return data
@@ -708,14 +716,25 @@ func (h *Handler) requestTikTokAPI(endpoint, method string, headers, query map[s
 		Query:      query,
 		BodyString: body,
 	})
-	if err != nil || response == nil || response.Body == nil {
+	if err != nil {
+		h.apiError = err
 		return nil, 0, err
+	}
+	if response == nil || response.Body == nil {
+		h.apiError = fmt.Errorf("missing TikTok response body")
+		return nil, 0, h.apiError
 	}
 	defer response.Body.Close()
 
 	bodyBytes, err := io.ReadAll(response.Body)
 	if err != nil {
+		h.apiError = err
 		return nil, response.StatusCode, err
+	}
+	if isTikTokRateLimited(response.StatusCode, bodyBytes) {
+		h.apiError = &downloader.HTTPStatusError{Code: http.StatusTooManyRequests, URL: url}
+	} else if response.StatusCode < 200 || response.StatusCode >= 300 {
+		h.apiError = &downloader.HTTPStatusError{Code: response.StatusCode, URL: url}
 	}
 
 	return bodyBytes, response.StatusCode, nil
@@ -830,7 +849,7 @@ func getCaption(tikTokData TikTokData) string {
 	return ""
 }
 
-func (h *Handler) handleImages(tikTokData TikTokData) ([]gotgbot.InputMedia, func(), bool) {
+func (h *Handler) handleImages(tikTokData TikTokData) downloader.MediaCollection {
 	images := tikTokData.AwemeList[0].ImagePostInfo.Images
 	results := downloader.DownloadAllMedia(images, func(index int, media Image) (gotgbot.InputMedia, func(), error) {
 		imageURL := pickImageURL(media)
@@ -854,12 +873,12 @@ func (h *Handler) handleImages(tikTokData TikTokData) ([]gotgbot.InputMedia, fun
 	for _, result := range collection.Failures {
 		slog.Error("Failed to download media", "Post", []string{h.username, h.postID}, "Index", result.Index)
 	}
-	return collection.Medias, collection.Cleanup, collection.Incomplete
+	return collection
 }
 
-func (h *Handler) handleVideo(tikTokData TikTokData) ([]gotgbot.InputMedia, func()) {
+func (h *Handler) handleVideo(tikTokData TikTokData) ([]gotgbot.InputMedia, func(), error) {
 	if len(tikTokData.AwemeList) == 0 {
-		return nil, nil
+		return nil, nil, downloader.ErrUnsupportedMedia
 	}
 
 	video := tikTokData.AwemeList[0].Video
@@ -877,7 +896,7 @@ func (h *Handler) handleVideo(tikTokData TikTokData) ([]gotgbot.InputMedia, func
 	}
 
 	if len(validURLs) == 0 {
-		return nil, nil
+		return nil, nil, downloader.ErrUnsupportedMedia
 	}
 
 	referer := h.webURL
@@ -897,7 +916,7 @@ func (h *Handler) handleVideo(tikTokData TikTokData) ([]gotgbot.InputMedia, func
 
 	if err != nil {
 		slog.Error("TikTok: All video URLs failed", "Post", h.postID)
-		return nil, nil
+		return nil, fileCleanup, err
 	}
 
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-TikTok_%s_%s", h.username, h.postID))
@@ -919,7 +938,7 @@ func (h *Handler) handleVideo(tikTokData TikTokData) ([]gotgbot.InputMedia, func
 		SupportsStreaming: true,
 	}
 
-	return []gotgbot.InputMedia{media}, downloader.CombineCleanups(fileCleanup)
+	return []gotgbot.InputMedia{media}, downloader.CombineCleanups(fileCleanup), nil
 }
 
 func pickImageURL(media Image) string {

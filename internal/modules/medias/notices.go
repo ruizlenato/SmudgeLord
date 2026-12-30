@@ -34,6 +34,9 @@ func noMediaMessage(i18n func(string, ...map[string]any) string, postInfo downlo
 	case downloader.PostNoMedia:
 		return i18n("no-media-found")
 	default:
+		if downloader.ClassifyMediaError(postInfo.Err) == downloader.MediaErrorUnsupported {
+			return i18n("unsupported-link")
+		}
 		return i18n("media-error")
 	}
 }
@@ -46,6 +49,9 @@ func noMediaSupportKeyboard(i18n func(string, ...map[string]any) string) gotgbot
 }
 
 func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.PostInfo, i18n func(string, ...map[string]any) string, showErrors bool) {
+	if downloader.ClassifyMediaError(postInfo.Err) == downloader.MediaErrorCanceled {
+		return
+	}
 	chatType := ctx.EffectiveMessage.Chat.Type
 
 	switch postInfo.Status {

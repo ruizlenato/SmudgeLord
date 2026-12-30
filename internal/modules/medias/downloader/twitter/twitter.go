@@ -98,14 +98,9 @@ func (e *MediaUnavailableError) Error() string {
 }
 
 func (h *Handler) collectionFailure(c downloader.MediaCollection) (downloader.PostInfo, bool) {
-	if errors.Is(c.Err, context.Canceled) {
-		return downloader.NewUnavailablePostInfo(h.postID), true
-	}
-	if sizeErr, ok := errors.AsType[*downloader.FileTooLargeError](c.Err); ok {
-		return fileTooLargePostInfo(h.postID, sizeErr), true
-	}
-	if _, ok := errors.AsType[*downloader.DiskSpaceError](c.Err); ok {
-		return downloader.NewUnavailablePostInfoWithReason(h.postID, "disk-space"), true
+	switch downloader.ClassifyMediaError(c.Err) {
+	case downloader.MediaErrorCanceled, downloader.MediaErrorTooLarge, downloader.MediaErrorDiskSpace:
+		return downloader.NewErrorPostInfo(h.postID, c.Err), true
 	}
 	return downloader.PostInfo{}, false
 }
@@ -143,18 +138,20 @@ func (h *Handler) processTwitterAPI(twitterData *TwitterAPIData) (downloader.Pos
 		collection.Cleanup()
 		return failure, nil
 	}
-	var unavailableReason string
+	var unavailable *MediaUnavailableError
 	for _, result := range collection.Failures {
-		if unavailableErr, ok := errors.AsType[*MediaUnavailableError](result.Err); ok && unavailableReason == "" {
-			unavailableReason = unavailableErr.Reason
+		if unavailable == nil {
+			errors.As(result.Err, &unavailable)
 		}
 		slog.Info("Failed to download tweet media", "Post", h.postID, "Index", result.Index, "Error", result.Err)
 	}
 	if len(collection.Medias) == 0 {
-		if unavailableReason != "" {
-			return downloader.NewUnavailablePostInfoWithReason(h.postID, unavailableReason), nil
+		if unavailable != nil {
+			post := downloader.NewUnavailablePostInfoWithReason(h.postID, unavailable.Reason)
+			post.Err = collection.FailureError()
+			return post, nil
 		}
-		return downloader.NewUnavailablePostInfo(h.postID), nil
+		return downloader.NewErrorPostInfo(h.postID, collection.FailureError()), nil
 	}
 	article, articleCleanups, articleIncomplete := h.tryBuildReplyArticle(twitterData, collection.Medias)
 	cleanups := append([]func(){collection.Cleanup}, articleCleanups...)
@@ -164,6 +161,7 @@ func (h *Handler) processTwitterAPI(twitterData *TwitterAPIData) (downloader.Pos
 		Caption:     getTweetCaption(twitterData),
 		InvertMedia: invertMedia,
 		Article:     article,
+		Err:         collection.FailureError(),
 	}, collection.Incomplete || articleIncomplete), downloader.CombineCleanups(cleanups...)
 }
 
@@ -255,13 +253,6 @@ const maxVideoSize int64 = 500 * 1024 * 1024 // 500MB
 type videoVariantRef struct {
 	url     string
 	bitrate int
-}
-
-func fileTooLargePostInfo(postID string, err *downloader.FileTooLargeError) downloader.PostInfo {
-	if err.AlternativeSize > 0 {
-		return downloader.NewFileTooLargePostInfoWithAlternative(postID, err.Size, err.AlternativeSize)
-	}
-	return downloader.NewFileTooLargePostInfo(postID)
 }
 
 type sizeProber func(url string) (int64, error)
@@ -628,11 +619,14 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 		resources.Add(quote.Cleanup)
 		if errors.Is(quote.Err, context.Canceled) {
 			resources.Close()
-			return downloader.NewUnavailablePostInfo(h.postID), nil
+			return downloader.NewErrorPostInfo(h.postID, quote.Err), nil
 		}
 	}
 	allMedia, quoteMedia := main.Medias, quote.Medias
 	if len(allMedia) == 0 && len(quoteMedia) == 0 {
+		if err := errors.Join(main.FailureError(), quote.FailureError()); err != nil {
+			return downloader.NewErrorPostInfo(h.postID, err), resources.Close
+		}
 		slog.Debug("No media found in tweet (fxTwitter)",
 			"Post ID", h.postID)
 		return downloader.NewNoMediaPostInfo(h.postID), resources.Close
@@ -654,6 +648,7 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 		Caption:     getFxTweetCaption(twitterData),
 		InvertMedia: len(allMedia) == 0,
 		Article:     article,
+		Err:         errors.Join(main.FailureError(), quote.FailureError()),
 	}, main.Incomplete || quote.Incomplete), resources.Close
 }
 

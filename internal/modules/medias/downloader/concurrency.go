@@ -127,6 +127,17 @@ type MediaCollection struct {
 	Err        error
 }
 
+func (c MediaCollection) FailureError() error {
+	if c.Err != nil {
+		return c.Err
+	}
+	failures := make([]error, 0, len(c.Failures))
+	for _, failure := range c.Failures {
+		failures = append(failures, failure.Err)
+	}
+	return errors.Join(failures...)
+}
+
 func CollectMediaResults(results []MediaResult, policy CollectionPolicy) MediaCollection {
 	return CollectMediaResultsContext(lifecycle.ShutdownContext(), results, policy)
 }

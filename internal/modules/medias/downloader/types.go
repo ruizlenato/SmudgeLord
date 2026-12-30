@@ -48,6 +48,7 @@ const (
 
 type PostInfo struct {
 	Status                      PostStatus
+	Err                         error
 	Medias                      []gotgbot.InputMedia
 	ID                          string
 	Caption                     string
@@ -151,6 +152,8 @@ func (post PostInfo) Normalized() PostInfo {
 	case PostReady, PostPartial:
 		if len(post.Medias) == 0 && post.Article == nil {
 			post.Status = PostFailed
+		} else if post.Err != nil {
+			post.Status = PostPartial
 		}
 	case PostNoMedia, PostUnavailable, PostTooLarge:
 		post.Medias = nil

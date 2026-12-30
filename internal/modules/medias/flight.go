@@ -130,7 +130,7 @@ func (f *downloadFlight) reuseBatch(medias []gotgbot.InputMedia, offset int) ([]
 		return nil, false
 	}
 	ids := f.batchIDs.Load()
-	if ids == nil {
+	if ids == nil || offset < 0 || offset > len(*ids) || len(medias) > len(*ids)-offset {
 		return nil, false
 	}
 	reused := make([]gotgbot.InputMedia, len(medias))
@@ -145,7 +145,7 @@ func (f *downloadFlight) reuseArticle(medias []gotgbot.InputRichMessageMedia) ([
 		return nil, false
 	}
 	ids := f.articleIDs.Load()
-	if ids == nil {
+	if ids == nil || len(medias) != len(*ids) {
 		return nil, false
 	}
 	reused := slices.Clone(medias)
@@ -203,7 +203,7 @@ func deliveryMedia(media gotgbot.InputMedia) (gotgbot.InputMedia, error) {
 		video.Thumbnail, err = deliveryFile(m.Thumbnail)
 		return &video, err
 	default:
-		return nil, fmt.Errorf("unsupported shared media: %T", media)
+		return nil, fmt.Errorf("%w for shared delivery: %T", downloader.ErrUnsupportedMedia, media)
 	}
 }
 
@@ -226,7 +226,7 @@ func deliveryFile[T gotgbot.InputFileOrString](input T) (T, error) {
 	}:
 		clone.Data = io.NewSectionReader(data, 0, data.Size())
 	default:
-		return input, fmt.Errorf("unsupported shared reader: %T", data)
+		return input, fmt.Errorf("%w reader for shared delivery: %T", downloader.ErrUnsupportedMedia, data)
 	}
 	return any(&clone).(T), nil
 }
