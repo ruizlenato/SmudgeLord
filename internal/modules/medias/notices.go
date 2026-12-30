@@ -18,6 +18,8 @@ func noMediaMessage(i18n func(string, ...map[string]any) string, postInfo downlo
 	switch postInfo.Status {
 	case downloader.PostUnavailable:
 		switch strings.ToLower(strings.TrimSpace(postInfo.UnavailableReason)) {
+		case "private":
+			return i18n("media-unavailable-private")
 		case "geoblocked":
 			return i18n("media-unavailable-geoblocked")
 		case "disk-space":
@@ -117,7 +119,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 			telegram.SendPrivateStartHint(context.Background(), b, target, i18n)
 		}
 	case downloader.PostUnavailable:
-		if !telegram.IsGroupLikeChat(chatType) || postInfo.UnavailableReason != "" || showErrors {
+		if !telegram.IsGroupLikeChat(chatType) || showErrors || (postInfo.UnavailableReason != "" && postInfo.UnavailableReason != "private") {
 			sendNoMediaNotice(b, ctx, postInfo, i18n)
 		}
 	case downloader.PostFailed:

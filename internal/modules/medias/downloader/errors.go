@@ -112,6 +112,7 @@ func NewErrorPostInfo(id string, err error) PostInfo {
 		}
 	case MediaErrorPrivate:
 		post.Status = PostUnavailable
+		post.UnavailableReason = "private"
 	}
 	return post
 }

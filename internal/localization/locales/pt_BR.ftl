@@ -265,6 +265,9 @@ no-media-found =
 media-unavailable =
     Esta mídia não está disponível no momento ou foi removida.
     <b>Se o erro permanecer com outros links, reporte no botão abaixo.</b>
+media-unavailable-private =
+    Esta mídia é privada. Só consigo baixar conteúdo público.
+
 media-unavailable-geoblocked =
     Este vídeo não está disponível na região do meu servidor, por isso não consigo enviar.
     <b>Se o erro permanecer com outros links, reporte no botão abaixo.</b>
