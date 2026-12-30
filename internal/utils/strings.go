@@ -16,13 +16,14 @@ func RandomString(n int) string {
 	return result.String()
 }
 
+var htmlEscaper = strings.NewReplacer(
+	"&", "&amp;",
+	"<", "&lt;",
+	">", "&gt;",
+)
+
 func EscapeHTML(s string) string {
-	replacer := strings.NewReplacer(
-		"&", "&amp;",
-		"<", "&lt;",
-		">", "&gt;",
-	)
-	return replacer.Replace(s)
+	return htmlEscaper.Replace(s)
 }
 
 var allowedTelegramHTMLTag = regexp.MustCompile(`^</?(?:b|i|u|s|code|blockquote|a|tg-emoji)(?:\s+[^>]*)?>$`)
