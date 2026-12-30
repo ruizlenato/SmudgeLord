@@ -110,15 +110,30 @@ func fetchInvidiousVideoByURL(videoURL string) (*youtubedl.Video, error) {
 }
 
 func fetchInvidiousVideo(videoID string) (*youtubedl.Video, string, error) {
+	ctx := lifecycle.ShutdownContext()
 	var lastErr error
 
 	for attempt := 1; attempt <= invidiousFetchAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
 		if attempt > 1 {
-			time.Sleep(invidiousRetryDelay)
+			select {
+			case <-ctx.Done():
+				return nil, "", ctx.Err()
+			case <-time.After(invidiousRetryDelay):
+			}
 		}
 
-		for _, instance := range orderedInvidiousInstances() {
-			video, err := fetchInvidiousVideoFromInstance(instance, videoID)
+		instances := orderedInvidiousInstances()
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		for _, instance := range instances {
+			video, err := fetchInvidiousVideoFromInstance(ctx, instance, videoID)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, "", ctxErr
+			}
 			if err != nil {
 				markInvidiousInstanceFailed(instance, err)
 				lastErr = err
@@ -138,8 +153,8 @@ func fetchInvidiousVideo(videoID string) (*youtubedl.Video, string, error) {
 	return nil, "", lastErr
 }
 
-func fetchInvidiousVideoFromInstance(instance, videoID string) (*youtubedl.Video, error) {
-	response, err := invidiousGet(fmt.Sprintf("%s/api/v1/videos/%s", instance, videoID))
+func fetchInvidiousVideoFromInstance(ctx context.Context, instance, videoID string) (*youtubedl.Video, error) {
+	response, err := invidiousGet(ctx, fmt.Sprintf("%s/api/v1/videos/%s", instance, videoID))
 	if err != nil {
 		return nil, err
 	}
@@ -157,8 +172,8 @@ func fetchInvidiousVideoFromInstance(instance, videoID string) (*youtubedl.Video
 	return buildInvidiousVideo(videoID, payload)
 }
 
-func invidiousGet(targetURL string) (*http.Response, error) {
-	request, err := http.NewRequest(http.MethodGet, targetURL, nil)
+func invidiousGet(ctx context.Context, targetURL string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +414,7 @@ func invidiousInstanceList() []string {
 }
 
 func fetchInvidiousInstanceList() []string {
-	response, err := invidiousGet(invidiousListURL)
+	response, err := invidiousGet(lifecycle.ShutdownContext(), invidiousListURL)
 	if err != nil {
 		return nil
 	}
