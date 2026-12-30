@@ -109,6 +109,9 @@ type FxTwitterAPIData struct {
 }
 
 type FxTwitterTweet struct {
+	ID     string          `json:"id"`
+	Type   string          `json:"type"`
+	Reason string          `json:"reason"`
 	Text   string          `json:"text"`
 	Author FxTwitterAuthor `json:"author"`
 	Media  *struct {

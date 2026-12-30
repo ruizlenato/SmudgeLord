@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -28,7 +29,7 @@ import (
 const (
 	twitterAPIURL   = "https://twitter.com/i/api/graphql/2ICDjqPd81tulZcYrtpTuQ/TweetResultByRestId"
 	guestTokenURL   = "https://api.twitter.com/1.1/guest/activate.json"
-	fxTwitterAPIURL = "https://api.fxtwitter.com/status/"
+	fxTwitterAPIURL = "https://api.fxtwitter.com/2/thread/"
 	vxTwitterAPIURL = "https://api.vxtwitter.com/status/"
 )
 
@@ -66,29 +67,65 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 	case "deleted":
 		return downloader.NewUnavailablePostInfo(handler.postID)
 	}
-	if twitterData == nil {
-		for _, fetch := range []func() *FxTwitterAPIData{handler.getFxTwitterData, handler.getVxTwitterData} {
-			if data := fetch(); data != nil {
-				handler.username = data.Tweet.Author.ScreenName
-				postInfo, cleanup := handler.processFxTwitterAPI(data)
-				postInfo.Cleanup = downloader.CombineCleanups(postInfo.Cleanup, cleanup)
-				return key.Bind(postInfo)
-			}
+	var failure error
+	if twitterData != nil {
+		handler.username = (*twitterData).Data.TweetResult.Core.UserResults.Result.Legacy.ScreenName
+		post, cleanup := handler.processTwitterAPI(twitterData)
+		if !retryTwitterDownload(post, cleanup) {
+			post.Cleanup = downloader.CombineCleanups(post.Cleanup, cleanup)
+			return key.Bind(post)
 		}
-		switch reason {
-		case "age-restricted":
-			return downloader.NewUnavailablePostInfoWithReason(handler.postID, reason)
-		case "unavailable":
-			return downloader.NewUnavailablePostInfo(handler.postID)
-		default:
-			return downloader.NewErrorPostInfo(handler.postID, errors.New("no Twitter provider returned post data"))
-		}
+		failure = post.Err
 	}
+	for _, fetch := range []func() *FxTwitterAPIData{handler.getFxTwitterData, handler.getVxTwitterData} {
+		if err := lifecycle.ShutdownContext().Err(); err != nil {
+			return downloader.NewErrorPostInfo(handler.postID, err)
+		}
+		data := fetch()
+		if data == nil {
+			continue
+		}
+		if data.Tweet.Type == "tombstone" {
+			switch data.Tweet.Reason {
+			case "private":
+				return downloader.NewErrorPostInfo(handler.postID, downloader.ErrPrivateMedia)
+			case "deleted":
+				return downloader.NewUnavailablePostInfo(handler.postID)
+			}
+			if reason == "" {
+				reason = "unavailable"
+			}
+			continue
+		}
+		handler.username = data.Tweet.Author.ScreenName
+		post, cleanup := handler.processFxTwitterAPI(data)
+		if !retryTwitterDownload(post, cleanup) {
+			post.Cleanup = downloader.CombineCleanups(post.Cleanup, cleanup)
+			return key.Bind(post)
+		}
+		failure = post.Err
+	}
+	if failure != nil {
+		return downloader.NewErrorPostInfo(handler.postID, failure)
+	}
+	switch reason {
+	case "age-restricted":
+		return downloader.NewUnavailablePostInfoWithReason(handler.postID, reason)
+	case "unavailable":
+		return downloader.NewUnavailablePostInfo(handler.postID)
+	default:
+		return downloader.NewErrorPostInfo(handler.postID, errors.New("no Twitter provider returned post data"))
+	}
+}
 
-	handler.username = (*twitterData).Data.TweetResult.Core.UserResults.Result.Legacy.ScreenName
-	postInfo, cleanup := handler.processTwitterAPI(twitterData)
-	postInfo.Cleanup = downloader.CombineCleanups(postInfo.Cleanup, cleanup)
-	return key.Bind(postInfo)
+func retryTwitterDownload(post downloader.PostInfo, cleanup func()) bool {
+	if post.Status != downloader.PostFailed || errors.Is(post.Err, context.Canceled) {
+		return false
+	}
+	if cleanup != nil {
+		cleanup()
+	}
+	return true
 }
 
 func (h *Handler) setPostID(url string) bool {
@@ -526,31 +563,29 @@ func (h *Handler) getTwitterData() (*TwitterAPIData, string) {
 }
 
 func (h *Handler) getFxTwitterData() *FxTwitterAPIData {
-	retryCaller := downloader.LongRetryCaller()
-
-	response, err := retryCaller.Request(fxTwitterAPIURL+h.postID, httpclient.RequestParams{
-		Method:  "GET",
-		Headers: embedAPIHeaders,
-	})
-	if err != nil || response.Body == nil {
-		return nil
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil
-	}
-
-	var fxTwitterAPIData *FxTwitterAPIData
-	err = json.NewDecoder(response.Body).Decode(&fxTwitterAPIData)
+	response, err := httpclient.Request(fxTwitterAPIURL+h.postID, httpclient.RequestParams{Method: http.MethodGet, Headers: embedAPIHeaders})
 	if err != nil {
 		return nil
 	}
-
-	if fxTwitterAPIData == nil || fxTwitterAPIData.Code != http.StatusOK || fxTwitterAPIData.Tweet.Author.ScreenName == "" {
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusNotFound && response.StatusCode != http.StatusForbidden {
 		return nil
 	}
-
-	return fxTwitterAPIData
+	var thread struct {
+		Code   int            `json:"code"`
+		Status FxTwitterTweet `json:"status"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&thread); err != nil || thread.Status.ID != h.postID {
+		return nil
+	}
+	tweet := thread.Status
+	if tweet.Type != "tombstone" && (response.StatusCode != http.StatusOK || thread.Code != http.StatusOK || tweet.Type != "status" || tweet.Author.ScreenName == "") {
+		return nil
+	}
+	if tweet.Quote != nil && tweet.Quote.Type == "tombstone" {
+		tweet.Quote = nil
+	}
+	return &FxTwitterAPIData{Code: thread.Code, Tweet: tweet}
 }
 
 func (h *Handler) getVxTwitterData() *FxTwitterAPIData {
