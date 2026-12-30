@@ -125,7 +125,8 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	if data[0] == "_vid" {
 		format = "video"
 	}
-	cacheFound, cacheErr := trySendCachedYoutubeMedia(ctx, b, data, format, replyToMessageID)
+	itag, _ := strconv.Atoi(data[2])
+	cacheFound, cacheErr := trySendCachedYoutubeMedia(ctx, b, data[1], format, itag, replyToMessageID)
 	if cacheFound && cacheErr == nil {
 		_, _ = b.DeleteMessageWithContext(context.Background(), chat.Id, messageID, nil)
 		if replyToMessageID != messageID {
@@ -143,7 +144,6 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	if cleanup != nil {
 		defer cleanup()
 	}
-	itag, _ := strconv.Atoi(data[2])
 	_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{Text: i18n("uploading"), ChatId: chat.Id, MessageId: messageID, ParseMode: gotgbot.ParseModeHTML})
 	action := chatActionUploadVoice
 	if data[0] == "_vid" {
@@ -189,7 +189,7 @@ func youtubeDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	if replyToMessageID != messageID {
 		deleteLinkMessageIfEnabled(b, chat, replyToMessageID)
 	}
-	if cacheErr := downloader.SetYoutubeCache(sent, data[1]); cacheErr != nil {
+	if cacheErr := downloader.SetYoutubeCache(sent, data[1], itag); cacheErr != nil {
 		slog.Error("Couldn't set youtube cache", "error", cacheErr)
 	}
 	return nil
@@ -319,22 +319,22 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	return nil
 }
 
-func trySendCachedYoutubeMedia(ctx *ext.Context, b *gotgbot.Bot, data []string, format string, replyToMessageID int64) (bool, error) {
-	fileID, caption, err := downloader.GetYoutubeCache(data[1], format)
-	if err != nil {
+func trySendCachedYoutubeMedia(ctx *ext.Context, b *gotgbot.Bot, id, format string, itag int, replyToMessageID int64) (bool, error) {
+	file, found, err := downloader.GetYoutubeCache(id, format, itag)
+	if err != nil || !found {
 		return false, err
 	}
 	chat := ctx.CallbackQuery.Message.GetChat()
 	reply := &gotgbot.ReplyParameters{MessageId: replyToMessageID}
-	switch data[0] {
-	case "_aud":
+	switch format {
+	case "audio":
 		waitForMediaSendSlot(chat.Id, telegram.IsGroupLikeChat(chat.Type), 1)
 		waitForGlobalSlot()
-		_, err = b.SendAudioWithContext(context.Background(), chat.Id, gotgbot.InputFileByID(fileID), &gotgbot.SendAudioOpts{Caption: caption, ParseMode: gotgbot.ParseModeHTML, ReplyParameters: reply})
-	case "_vid":
+		_, err = b.SendAudioWithContext(context.Background(), chat.Id, gotgbot.InputFileByID(file.FileID), &gotgbot.SendAudioOpts{Caption: file.Caption, ParseMode: gotgbot.ParseModeHTML, ReplyParameters: reply})
+	case "video":
 		waitForMediaSendSlot(chat.Id, telegram.IsGroupLikeChat(chat.Type), 1)
 		waitForGlobalSlot()
-		_, err = b.SendVideoWithContext(context.Background(), chat.Id, gotgbot.InputFileByID(fileID), &gotgbot.SendVideoOpts{Caption: caption, ParseMode: gotgbot.ParseModeHTML, ReplyParameters: reply})
+		_, err = b.SendVideoWithContext(context.Background(), chat.Id, gotgbot.InputFileByID(file.FileID), &gotgbot.SendVideoOpts{Caption: file.Caption, ParseMode: gotgbot.ParseModeHTML, ReplyParameters: reply})
 	}
 	return err == nil, err
 }

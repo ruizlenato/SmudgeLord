@@ -17,8 +17,6 @@ import (
 
 var ErrNoCacheableMedia = errors.New("no cacheable media in sent messages")
 
-var errMediaCacheMiss = errors.New("media cache miss")
-
 type DeliveredMedia struct {
 	files       []deliveredFile
 	article     bool
@@ -318,70 +316,50 @@ func decodeCachedMedia(raw string, invertMedia, streaming bool) gotgbot.InputMed
 	}
 }
 
-func SetYoutubeCache(replied *gotgbot.Message, youtubeID string) error {
-	var youtube YouTube
-
-	cached, found, err := cache.Lookup("youtube-cache:" + youtubeID)
-	if err != nil && !errors.Is(err, cache.ErrRedisUnavailable) {
-		return err
-	}
-	if found {
-		if err := json.Unmarshal([]byte(cached), &youtube); err != nil {
-			return fmt.Errorf("couldn't unmarshal youtube JSON: %w", err)
-		}
-	}
-
-	if replied == nil {
-		return errors.New("youtube message is nil")
-	}
-
-	if replied.Video != nil {
-		youtube = YouTube{Caption: replied.Caption, Video: replied.Video.FileId, Audio: youtube.Audio}
-	} else if replied.Audio != nil {
-		youtube = YouTube{Caption: replied.Caption, Video: youtube.Video, Audio: replied.Audio.FileId}
-	}
-
-	jsonValue, err := json.Marshal(youtube)
-	if err != nil {
-		return fmt.Errorf("couldn't marshal youtube JSON: %w", err)
-	}
-
-	if err := cache.SetCache("youtube-cache:"+youtubeID, jsonValue, 168*time.Hour); err != nil {
-		if !strings.Contains(err.Error(), "connect: connection refused") {
-			return err
-		}
-		return nil
-	}
-
-	return nil
+type YouTubeFile struct {
+	FileID  string `json:"file_id"`
+	Caption string `json:"caption"`
 }
 
-func GetYoutubeCache(youtubeID string, format string) (string, string, error) {
-	cached, found, err := cache.Lookup("youtube-cache:" + youtubeID)
+func youtubeFileKey(id, format string, itag int) string {
+	return "youtube-cache:v2:" + format + ":" + strconv.Itoa(itag) + ":" + id
+}
+
+func SetYoutubeCache(replied *gotgbot.Message, id string, itag int) error {
+	if replied == nil || id == "" || itag <= 0 {
+		return ErrNoCacheableMedia
+	}
+	var format, fileID string
+	switch {
+	case replied.Video != nil:
+		format, fileID = "video", replied.Video.FileId
+	case replied.Audio != nil:
+		format, fileID = "audio", replied.Audio.FileId
+	}
+	if fileID == "" {
+		return ErrNoCacheableMedia
+	}
+	payload, err := json.Marshal(YouTubeFile{FileID: fileID, Caption: replied.Caption})
 	if err != nil {
-		return "", "", err
+		return err
 	}
-	if !found {
-		return "", "", errMediaCacheMiss
-	}
+	return cache.SetCacheBytes(youtubeFileKey(id, format, itag), payload, 168*time.Hour)
+}
 
-	var youtube YouTube
-	if err := json.Unmarshal([]byte(cached), &youtube); err != nil {
-		return "", "", fmt.Errorf("couldn't unmarshal youtube JSON: %v", err)
+func GetYoutubeCache(id, format string, itag int) (YouTubeFile, bool, error) {
+	if id == "" || itag <= 0 || (format != "video" && format != "audio") {
+		return YouTubeFile{}, false, ErrUnsupportedMedia
 	}
-
-	switch format {
-	case "video":
-		if youtube.Video == "" {
-			return "", "", errors.New("video not found")
-		}
-		return youtube.Video, youtube.Caption, nil
-	case "audio":
-		if youtube.Audio == "" {
-			return "", "", errors.New("audio not found")
-		}
-		return youtube.Audio, youtube.Caption, nil
-	default:
-		return "", "", nil
+	data, found, err := cache.LookupBytes(youtubeFileKey(id, format, itag))
+	if err != nil || !found {
+		return YouTubeFile{}, false, err
 	}
+	var file YouTubeFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return YouTubeFile{}, false, fmt.Errorf("decode cached YouTube file: %w", err)
+	}
+	if file.FileID == "" {
+		return YouTubeFile{}, false, ErrNoCacheableMedia
+	}
+	return file, true, nil
 }

@@ -211,12 +211,6 @@ func NewFileTooLargePostInfoWithAlternative(id string, size, alternativeSize int
 	}
 }
 
-type YouTube struct {
-	Video   string `json:"video"`
-	Audio   string `json:"audio"`
-	Caption string `json:"caption"`
-}
-
 type FileTooLargeError struct {
 	Size            int64
 	MaxSize         int64
