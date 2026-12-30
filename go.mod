@@ -11,7 +11,7 @@ require (
 
 require (
 	github.com/anthonynsimon/bild v0.17.0
-	golang.org/x/text v0.40.0
+	golang.org/x/text v0.41.0
 )
 
 require (
@@ -33,5 +33,5 @@ require (
 	github.com/grafov/m3u8 v0.12.1
 	github.com/redis/go-redis/v9 v9.21.0
 	github.com/ruizlenato/youtubedl v0.0.0-20261213163130-0f55c647708e
-	golang.org/x/image v0.44.0
+	golang.org/x/image v0.45.0
 )
