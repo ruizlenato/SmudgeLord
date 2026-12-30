@@ -43,7 +43,7 @@ func (delivery DeliveredMedia) FileIDs() []string {
 }
 
 func ExtractDeliveredMedia(messages []gotgbot.Message, post PostInfo) (DeliveredMedia, bool) {
-	if post.Incomplete || len(messages) == 0 {
+	if post.Status != PostReady || len(messages) == 0 {
 		return DeliveredMedia{}, false
 	}
 	if rich := messages[0].RichMessage; rich != nil {
@@ -161,7 +161,7 @@ func cachedFileIDs(files []deliveredFile) []string {
 }
 
 func (delivery DeliveredMedia) cacheEntry(post PostInfo) (Medias, error) {
-	if post.Incomplete || len(delivery.files) == 0 {
+	if post.Status != PostReady || len(delivery.files) == 0 {
 		return Medias{}, ErrNoCacheableMedia
 	}
 	album := Medias{Caption: sanitizeCaptionForCache(post.Caption), InvertMedia: delivery.invertMedia}
@@ -268,13 +268,17 @@ func decodeMediaCache(postID, cached string) (PostInfo, error) {
 		articleContent = &ArticleContent{HTML: medias.Article, Media: articleMedia}
 	}
 
-	return PostInfo{
+	post := NewMediaPostInfo(PostInfo{
 		ID:          postID,
 		Medias:      inputMedias,
 		Caption:     medias.Caption,
 		InvertMedia: medias.InvertMedia,
 		Article:     articleContent,
-	}, nil
+	}, len(inputMedias) != len(medias.Medias) || medias.Article != "" && articleContent == nil)
+	if !post.Deliverable() {
+		return post, ErrNoCacheableMedia
+	}
+	return post, nil
 }
 
 var cachedMediaID = regexp.MustCompile(`^[A-Za-z0-9_-]+={0,2}$`)

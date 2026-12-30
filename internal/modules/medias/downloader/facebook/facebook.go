@@ -146,13 +146,12 @@ func handleMarketplaceItem(itemID string) downloader.PostInfo {
 
 	title, price, seller, description := extractMarketplaceListingInfo(htmlContent)
 
-	return key.Bind(downloader.PostInfo{
-		ID:         cacheID,
-		Caption:    buildMarketplaceCaption(title, price, seller, description),
-		Medias:     medias,
-		Incomplete: incomplete,
-		Cleanup:    cleanup,
-	})
+	return key.Bind(downloader.NewMediaPostInfo(downloader.PostInfo{
+		ID:      cacheID,
+		Caption: buildMarketplaceCaption(title, price, seller, description),
+		Medias:  medias,
+		Cleanup: cleanup,
+	}, incomplete))
 }
 
 func extractMarketplacePhotoURLs(htmlContent string) []string {
@@ -350,13 +349,12 @@ func handleShareP(shareCode string) downloader.PostInfo {
 		description = extractMetaContent(htmlContent, ogDescRegex)
 	}
 
-	return key.Bind(downloader.PostInfo{
-		ID:         shareCode,
-		Caption:    buildCaption(authorName, description),
-		Medias:     medias,
-		Incomplete: incomplete,
-		Cleanup:    cleanup,
-	})
+	return key.Bind(downloader.NewMediaPostInfo(downloader.PostInfo{
+		ID:      shareCode,
+		Caption: buildCaption(authorName, description),
+		Medias:  medias,
+		Cleanup: cleanup,
+	}, incomplete))
 }
 
 func tryVideoFromHTML(htmlContent, id string) (downloader.PostInfo, bool) {
@@ -402,12 +400,12 @@ func tryVideoFromHTML(htmlContent, id string) (downloader.PostInfo, bool) {
 		SupportsStreaming: true,
 	}
 
-	return downloader.PostInfo{
+	return downloader.NewMediaPostInfo(downloader.PostInfo{
 		ID:      id,
 		Caption: buildCaption(authorName, description),
 		Medias:  []gotgbot.InputMedia{media},
 		Cleanup: videoCleanup,
-	}, true
+	}, false), true
 }
 
 func extractVideoID(text string) string {

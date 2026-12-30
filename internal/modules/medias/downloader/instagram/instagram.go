@@ -39,16 +39,15 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 	handler.username = data.Owner.Username
 	medias, cleanup := handler.processMedia(data)
 	postInfo := downloader.PostInfo{
-		ID:         handler.postID,
-		Medias:     medias,
-		Caption:    getCaption(data),
-		Cleanup:    cleanup,
-		Incomplete: handler.incomplete,
+		ID:      handler.postID,
+		Medias:  medias,
+		Caption: getCaption(data),
+		Cleanup: cleanup,
 	}
 	if len(postInfo.Medias) > 0 && utf8.RuneCountInString(postInfo.Caption) > 1024 && !opts.BotPremium {
 		postInfo.Article = buildArticle(postInfo)
 	}
-	return key.Bind(postInfo)
+	return key.Bind(downloader.NewMediaPostInfo(postInfo, handler.incomplete))
 }
 
 func buildArticle(postInfo downloader.PostInfo) *downloader.ArticleContent {

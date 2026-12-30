@@ -158,14 +158,13 @@ func (h *Handler) processTwitterAPI(twitterData *TwitterAPIData) (downloader.Pos
 	}
 	article, articleCleanups, articleIncomplete := h.tryBuildReplyArticle(twitterData, collection.Medias)
 	cleanups := append([]func(){collection.Cleanup}, articleCleanups...)
-	return downloader.PostInfo{
+	return downloader.NewMediaPostInfo(downloader.PostInfo{
 		Medias:      collection.Medias,
 		ID:          h.postID,
 		Caption:     getTweetCaption(twitterData),
 		InvertMedia: invertMedia,
 		Article:     article,
-		Incomplete:  collection.Incomplete || articleIncomplete,
-	}, downloader.CombineCleanups(cleanups...)
+	}, collection.Incomplete || articleIncomplete), downloader.CombineCleanups(cleanups...)
 }
 
 func (h *Handler) downloadResultMedia(result Result) ([]gotgbot.InputMedia, []func(), bool) {
@@ -649,14 +648,13 @@ func (h *Handler) processFxTwitterAPI(twitterData *FxTwitterAPIData) (downloader
 		medias = quoteMedia
 	}
 
-	return downloader.PostInfo{
+	return downloader.NewMediaPostInfo(downloader.PostInfo{
 		Medias:      medias,
 		ID:          h.postID,
 		Caption:     getFxTweetCaption(twitterData),
 		InvertMedia: len(allMedia) == 0,
 		Article:     article,
-		Incomplete:  main.Incomplete || quote.Incomplete,
-	}, resources.Close
+	}, main.Incomplete || quote.Incomplete), resources.Close
 }
 
 func (h *Handler) downloadFxMedia(twitterMedia FxTwitterMedia, index int) (gotgbot.InputMedia, func(), error) {

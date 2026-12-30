@@ -36,7 +36,7 @@ func (f *downloadFlight) prepare(load func() downloader.PostInfo) {
 			f.err = fmt.Errorf("shared download failed: %v", failure)
 		}
 	}()
-	f.post = load()
+	f.post = load().Normalized()
 }
 
 func (f *downloadFlight) release(key string) {

@@ -154,14 +154,15 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		}
 
 		var cleanup func()
+		var incomplete bool
 
 		if slices.Contains([]int{2, 68, 150}, tikTokData.AwemeList[0].AwemeType) {
-			postInfo.Medias, cleanup, postInfo.Incomplete = handler.handleImages(tikTokData)
+			postInfo.Medias, cleanup, incomplete = handler.handleImages(tikTokData)
 		} else {
 			postInfo.Medias, cleanup = handler.handleVideo(tikTokData)
 		}
 		postInfo.Cleanup = downloader.CombineCleanups(cleanup)
-		return key.Bind(postInfo)
+		return key.Bind(downloader.NewMediaPostInfo(postInfo, incomplete))
 	}
 
 	if handler.mediaUnavailable {

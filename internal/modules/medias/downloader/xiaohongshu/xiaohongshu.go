@@ -55,21 +55,20 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	switch noteData.Type {
 	case "video":
 		medias, cleanup := handler.handleVideo(noteData)
-		return key.Bind(downloader.PostInfo{
+		return key.Bind(downloader.NewMediaPostInfo(downloader.PostInfo{
 			ID:      handler.postID,
 			Medias:  medias,
 			Caption: getCaption(noteData),
 			Cleanup: cleanup,
-		})
+		}, false))
 	case "normal":
 		medias, cleanup, incomplete := handler.handleImages(noteData)
-		return key.Bind(downloader.PostInfo{
-			ID:         handler.postID,
-			Medias:     medias,
-			Caption:    getCaption(noteData),
-			Cleanup:    cleanup,
-			Incomplete: incomplete,
-		})
+		return key.Bind(downloader.NewMediaPostInfo(downloader.PostInfo{
+			ID:      handler.postID,
+			Medias:  medias,
+			Caption: getCaption(noteData),
+			Cleanup: cleanup,
+		}, incomplete))
 	default:
 		return downloader.PostInfo{}
 	}

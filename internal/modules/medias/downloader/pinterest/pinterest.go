@@ -36,17 +36,16 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	}
 
 	medias, caption, cleanup := handler.processMedia()
-	if medias == nil {
-		return downloader.PostInfo{ID: handler.postID, NoMedia: true, Cleanup: cleanup, Incomplete: handler.incomplete}
+	if len(medias) == 0 && !handler.incomplete {
+		return downloader.PostInfo{ID: handler.postID, Status: downloader.PostNoMedia, Cleanup: cleanup}
 	}
 
-	return key.Bind(downloader.PostInfo{
-		ID:         handler.postID,
-		Medias:     medias,
-		Caption:    caption,
-		Cleanup:    cleanup,
-		Incomplete: handler.incomplete,
-	})
+	return key.Bind(downloader.NewMediaPostInfo(downloader.PostInfo{
+		ID:      handler.postID,
+		Medias:  medias,
+		Caption: caption,
+		Cleanup: cleanup,
+	}, handler.incomplete))
 }
 
 func (h *Handler) setPostID(url string) bool {

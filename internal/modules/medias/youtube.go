@@ -286,9 +286,9 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		}
 	}()
 
-	if len(postInfo.Medias) == 0 {
+	if !postInfo.Deliverable() {
 		slog.Warn("variantDownloadCallback: no media downloaded",
-			"postURL", postURL, "big", big, "FileTooLarge", postInfo.FileTooLarge)
+			"postURL", postURL, "big", big, "status", postInfo.Status)
 		_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{
 			RichMessage: &gotgbot.InputRichMessage{Html: telegram.RichHTML(i18n(failedKey))},
 			ChatId:      chat.Id,
@@ -297,7 +297,7 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 
-	if !prepareCaption(&postInfo, postURL, i18n) {
+	if len(postInfo.Medias) > 0 && !prepareCaption(&postInfo, postURL, i18n) {
 		return nil
 	}
 

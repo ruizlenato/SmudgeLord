@@ -677,7 +677,7 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 	}
 
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-YouTube_%s_%s.mp4", video.Author, video.Title))
-	return downloader.NewMediaCacheKey(downloader.CacheYouTube, video.ID).Bind(downloader.PostInfo{
+	return downloader.NewMediaCacheKey(downloader.CacheYouTube, video.ID).Bind(downloader.NewMediaPostInfo(downloader.PostInfo{
 		ID: video.ID,
 		Medias: []gotgbot.InputMedia{&gotgbot.InputMediaVideo{
 			Media:             downloader.InputFileFromReader(filename, mergedFile),
@@ -687,5 +687,5 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 		}},
 		Caption: fmt.Sprintf("<b>%s:</b> %s", html.EscapeString(video.Author), html.EscapeString(video.Title)),
 		Cleanup: mergedCleanup,
-	})
+	}, false))
 }

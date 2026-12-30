@@ -35,7 +35,19 @@ type Medias struct {
 	ArticleMedias []string `json:"article_medias,omitempty"`
 }
 
+type PostStatus uint8
+
+const (
+	PostFailed PostStatus = iota
+	PostReady
+	PostPartial
+	PostNoMedia
+	PostUnavailable
+	PostTooLarge
+)
+
 type PostInfo struct {
+	Status                      PostStatus
 	Medias                      []gotgbot.InputMedia
 	ID                          string
 	Caption                     string
@@ -43,11 +55,7 @@ type PostInfo struct {
 	mediaCacheKey               string
 	InvertMedia                 bool
 	Article                     *ArticleContent
-	Incomplete                  bool
-	NoMedia                     bool
-	Unavailable                 bool
 	UnavailableReason           string
-	FileTooLarge                bool
 	FileTooLargeSize            int64
 	FileTooLargeAlternativeSize int64
 	Cleanup                     func()
@@ -135,27 +143,66 @@ func AppendRichMedia(sb *strings.Builder, medias []gotgbot.InputMedia, startID i
 	return mediaList
 }
 
+func (post PostInfo) Normalized() PostInfo {
+	if post.Article != nil && strings.TrimSpace(post.Article.HTML) == "" {
+		post.Article = nil
+	}
+	switch post.Status {
+	case PostReady, PostPartial:
+		if len(post.Medias) == 0 && post.Article == nil {
+			post.Status = PostFailed
+		}
+	case PostNoMedia, PostUnavailable, PostTooLarge:
+		post.Medias = nil
+		post.Article = nil
+	default:
+		post.Status = PostFailed
+		post.Medias = nil
+		post.Article = nil
+	}
+	if post.Status != PostUnavailable {
+		post.UnavailableReason = ""
+	}
+	if post.Status != PostTooLarge {
+		post.FileTooLargeSize = 0
+		post.FileTooLargeAlternativeSize = 0
+	}
+	return post
+}
+
+func (post PostInfo) Deliverable() bool {
+	status := post.Normalized().Status
+	return status == PostReady || status == PostPartial
+}
+
+func NewMediaPostInfo(post PostInfo, incomplete bool) PostInfo {
+	post.Status = PostReady
+	if incomplete {
+		post.Status = PostPartial
+	}
+	return post.Normalized()
+}
+
 func NewNoMediaPostInfo(id string) PostInfo {
-	return PostInfo{ID: id, NoMedia: true}
+	return PostInfo{ID: id, Status: PostNoMedia}
 }
 
 func NewUnavailablePostInfo(id string) PostInfo {
-	return PostInfo{ID: id, NoMedia: true, Unavailable: true}
+	return NewUnavailablePostInfoWithReason(id, "")
 }
 
 func NewUnavailablePostInfoWithReason(id, reason string) PostInfo {
-	return PostInfo{ID: id, NoMedia: true, Unavailable: true, UnavailableReason: reason}
+	return PostInfo{ID: id, Status: PostUnavailable, UnavailableReason: reason}
 }
 
 func NewFileTooLargePostInfo(id string) PostInfo {
-	return PostInfo{ID: id, NoMedia: true, FileTooLarge: true}
+	return NewFileTooLargePostInfoWithAlternative(id, 0, 0)
 }
 
 func NewFileTooLargePostInfoWithAlternative(id string, size, alternativeSize int64) PostInfo {
 	return PostInfo{
 		ID:                          id,
-		NoMedia:                     true,
-		FileTooLarge:                true,
+		Status:                      PostTooLarge,
 		FileTooLargeSize:            size,
 		FileTooLargeAlternativeSize: alternativeSize,
 	}

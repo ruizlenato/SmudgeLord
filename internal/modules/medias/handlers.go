@@ -78,7 +78,7 @@ func processMedia(text string, opts downloader.Options) downloader.PostInfo {
 			break
 		}
 	}
-	return postInfo
+	return postInfo.Normalized()
 }
 
 func mediaDownloadHandler(b *gotgbot.Bot, ctx *ext.Context) error {
@@ -119,7 +119,7 @@ func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(str
 	}
 	defer release()
 
-	if len(postInfo.Medias) == 0 && postInfo.Article == nil {
+	if !postInfo.Deliverable() {
 		handleNoMediaNotice(b, ctx, postInfo, i18n, cfg.Errors)
 		return false
 	}

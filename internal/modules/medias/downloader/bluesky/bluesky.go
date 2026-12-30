@@ -53,15 +53,12 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		}
 	}
 
-	if len(postInfo.Medias) == 0 && postInfo.Article == nil {
-		if postInfo.Cleanup != nil {
-			postInfo.Cleanup()
-		}
-		postInfo = downloader.NewNoMediaPostInfo(handler.postID)
+	if len(postInfo.Medias) == 0 && postInfo.Article == nil && !handler.incomplete {
+		postInfo.Status = downloader.PostNoMedia
+		return postInfo
 	}
 
-	postInfo.Incomplete = handler.incomplete
-	return key.Bind(postInfo)
+	return key.Bind(downloader.NewMediaPostInfo(postInfo, handler.incomplete))
 }
 
 func (h *Handler) setPostID(url string) bool {

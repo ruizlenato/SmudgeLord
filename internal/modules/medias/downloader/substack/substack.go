@@ -36,14 +36,17 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	medias, cleanup := handler.processMedia(data)
+	medias, cleanup, incomplete := handler.processMedia(data)
+	if len(medias) == 0 && !incomplete {
+		return downloader.PostInfo{ID: cacheID, Status: downloader.PostNoMedia, Cleanup: cleanup}
+	}
 
-	return key.Bind(downloader.PostInfo{
+	return key.Bind(downloader.NewMediaPostInfo(downloader.PostInfo{
 		ID:      cacheID,
 		Medias:  medias,
 		Caption: getCaption(data),
 		Cleanup: cleanup,
-	})
+	}, incomplete))
 }
 
 func (h *Handler) setPostID(url string) bool {
@@ -102,9 +105,10 @@ func getCaption(data APIData) string {
 	}
 }
 
-func (h *Handler) processMedia(data APIData) ([]gotgbot.InputMedia, func()) {
+func (h *Handler) processMedia(data APIData) ([]gotgbot.InputMedia, func(), bool) {
 	medias := make([]gotgbot.InputMedia, 0, len(data.Item.Comment.Attachments))
 	cleanups := make([]func(), 0, len(data.Item.Comment.Attachments))
+	incomplete := false
 	for i, attachment := range data.Item.Comment.Attachments {
 		if attachment.Type != "image" || attachment.ImageURL == "" {
 			continue
@@ -112,6 +116,7 @@ func (h *Handler) processMedia(data APIData) ([]gotgbot.InputMedia, func()) {
 
 		stream, cleanup, err := h.downloadAttachmentImage(attachment.ImageURL)
 		if err != nil {
+			incomplete = true
 			slog.Error("Failed to download Substack image",
 				"Post Info", h.postID,
 				"Index", i,
@@ -127,7 +132,7 @@ func (h *Handler) processMedia(data APIData) ([]gotgbot.InputMedia, func()) {
 		cleanups = append(cleanups, cleanup)
 	}
 
-	return medias, downloader.CombineCleanups(cleanups...)
+	return medias, downloader.CombineCleanups(cleanups...), incomplete
 }
 
 func (h *Handler) downloadAttachmentImage(imageURL string) (io.ReadCloser, func(), error) {

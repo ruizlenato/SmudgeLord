@@ -60,15 +60,30 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 			postInfo.Cleanup()
 		}
 	}()
-	if len(postInfo.Medias) == 0 {
-		if postInfo.NoMedia {
-			return nil
+	if !postInfo.Deliverable() {
+		var markup gotgbot.InlineKeyboardMarkup
+		if !isAgeRestricted(postInfo) {
+			markup = noMediaSupportKeyboard(i18n)
 		}
 		_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{
-			Text:            noMediaMessage(ctx, postInfo),
+			Text:            noMediaMessage(i18n, postInfo),
 			InlineMessageId: inlineResult.InlineMessageId,
 			ParseMode:       gotgbot.ParseModeHTML,
-			ReplyMarkup:     noMediaSupportKeyboard(i18n),
+			ReplyMarkup:     markup,
+		})
+		return nil
+	}
+	buttonText := i18n("open-link", map[string]any{"service": postInfo.Service})
+	if len(postInfo.Medias) == 0 {
+		text := inlineCaption(postInfo.Caption, 0, i18n)
+		if text == "" {
+			text = buttonText
+		}
+		_, _, _ = b.EditMessageTextWithContext(context.Background(), &gotgbot.EditMessageTextOpts{
+			Text:            text,
+			InlineMessageId: inlineResult.InlineMessageId,
+			ParseMode:       gotgbot.ParseModeHTML,
+			ReplyMarkup:     openLinkKeyboard(buttonText, inlineResult.Query),
 		})
 		return nil
 	}
@@ -83,7 +98,6 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	_, _ = b.DeleteMessageWithContext(context.Background(), uploaded.Chat.Id, uploaded.MessageId, nil)
 	var media gotgbot.InputMedia
-	buttonText := i18n("open-link", map[string]any{"service": postInfo.Service})
 	if uploaded.Photo != nil {
 		media = &gotgbot.InputMediaPhoto{
 			Media:                 gotgbot.InputFileByID(uploaded.Photo[0].FileId),
