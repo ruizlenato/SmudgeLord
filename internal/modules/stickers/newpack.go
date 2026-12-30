@@ -152,7 +152,7 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	if err != nil {
 		if errors.Is(err, errPackCreationUnconfirmed) {
 			slog.Warn("Couldn't confirm sticker pack creation", "name", packName, "error", err)
-			sendUnconfirmedPackNotice(b, target, ctx.EffectiveMessage.MessageId, emojiPrompt.MessageId)
+			sendUnconfirmedPackNotice(b, target, emojiPrompt.MessageId)
 			return nil
 		}
 		if conversationCtx.Err() != nil {
@@ -186,13 +186,12 @@ func newPackHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 	return nil
 }
 
-func sendUnconfirmedPackNotice(b *gotgbot.Bot, target telegram.EphemeralTarget, commandID, promptID int64) {
+func sendUnconfirmedPackNotice(b *gotgbot.Bot, target telegram.EphemeralTarget, promptID int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), packLookupTimeout)
 	defer cancel()
-	_, _ = b.DeleteMessageWithContext(ctx, target.Chat.Id, promptID, nil)
 	_ = telegram.SendEphemeralText(ctx, b, target, telegram.PrivateOnly,
-		"I couldn't confirm whether the pack was created. Check /mypacks in private before trying again.",
-		&gotgbot.SendMessageOpts{ReplyParameters: &gotgbot.ReplyParameters{MessageId: commandID}})
+		"I couldn't confirm whether Telegram created the pack. It may appear later in @Stickers or /mypacks, but that does not confirm this attempt. Check before retrying: another attempt might create another pack.", nil)
+	_, _ = b.DeleteMessageWithContext(ctx, target.Chat.Id, promptID, nil)
 }
 
 func createConversationPack(ctx context.Context, b *gotgbot.Bot, userID int64, title string, stickers []gotgbot.InputSticker) (string, error) {
@@ -222,14 +221,7 @@ func createConversationPack(ctx context.Context, b *gotgbot.Bot, userID int64, t
 		if isPackCreationRejected(createErr) {
 			return name, createErr
 		}
-
-		lookupCtx, cancelLookup := context.WithTimeout(completionCtx, packLookupTimeout)
-		lookup := lookupStickerSetContext(lookupCtx, b, name)
-		cancelLookup()
-		if lookup.err != nil || lookup.set == nil || lookup.set.Name != name || lookup.set.Title != title {
-			invalidatePackSync(userID)
-			return name, errors.Join(errPackCreationUnconfirmed, createErr, lookup.err)
-		}
+		return name, errors.Join(errPackCreationUnconfirmed, createErr)
 	}
 
 	storeCtx, cancelStore := context.WithTimeout(completionCtx, packLookupTimeout)
