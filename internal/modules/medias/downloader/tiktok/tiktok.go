@@ -414,7 +414,7 @@ func (h *Handler) scrapeWebData() {
 	webURL := fmt.Sprintf("https://www.tiktok.com/@_/video/%s", h.postID)
 	h.webURL = webURL
 
-	fetchWebpage := func() ([]byte, *http.Response, error) {
+	fetchWebpage := func() ([]byte, *url.URL, error) {
 		req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), http.MethodGet, webURL, nil)
 		if err != nil {
 			return nil, nil, err
@@ -430,19 +430,23 @@ func (h *Handler) scrapeWebData() {
 
 		bodyBytes, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		var requestURL *url.URL
+		if resp.Request != nil {
+			requestURL = resp.Request.URL
+		}
 		if readErr != nil {
-			return nil, resp, readErr
+			return nil, requestURL, readErr
 		}
 
-		return bodyBytes, resp, nil
+		return bodyBytes, requestURL, nil
 	}
 
-	bodyBytes, resp, err := fetchWebpage()
-	if err != nil || resp == nil {
+	bodyBytes, requestURL, err := fetchWebpage()
+	if err != nil || requestURL == nil {
 		return
 	}
 
-	h.cookies = buildCookieString(jar.Cookies(resp.Request.URL))
+	h.cookies = buildCookieString(jar.Cookies(requestURL))
 
 	if data := h.extractFromWebData(bodyBytes); data != nil {
 		h.webData = data
@@ -478,14 +482,14 @@ func (h *Handler) scrapeWebData() {
 			})
 		}
 
-		jar.SetCookies(resp.Request.URL, cookiesToSet)
+		jar.SetCookies(requestURL, cookiesToSet)
 
-		bodyBytes, resp, err = fetchWebpage()
-		if err != nil || resp == nil {
+		bodyBytes, requestURL, err = fetchWebpage()
+		if err != nil || requestURL == nil {
 			return
 		}
 
-		h.cookies = buildCookieString(jar.Cookies(resp.Request.URL))
+		h.cookies = buildCookieString(jar.Cookies(requestURL))
 
 		if data := h.extractFromWebData(bodyBytes); data != nil {
 			h.webData = data
@@ -1027,6 +1031,9 @@ func (h *Handler) fetchStreamWithReferer(url, referer string) (io.ReadCloser, fu
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, err
+	}
+	if resp != nil && resp.Body != nil {
+		defer func() { _ = resp.Body.Close() }()
 	}
 	file, cleanup, err := downloader.SpoolMediaResponse(ctx, url, resp)
 	if err != nil {

@@ -99,6 +99,9 @@ func FetchBytesFromURL(media string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if response != nil && response.Body != nil {
+		defer func() { _ = response.Body.Close() }()
+	}
 	return readHTTPMediaBytes(ctx, media, response, maxInMemoryMediaSize, maxM3U8PlaylistSize)
 }
 
@@ -146,7 +149,10 @@ func isAnubisChallenge(body []byte) bool {
 }
 
 func FetchWithClient(mediaURL string, client *http.Client, anubisSolver AnubisSolver) ([]byte, error) {
-	body, _, err := FetchWithClientAndResponse(mediaURL, client, anubisSolver)
+	body, resp, err := FetchWithClientAndResponse(mediaURL, client, anubisSolver)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	return body, err
 }
 

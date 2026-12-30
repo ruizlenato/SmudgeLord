@@ -220,6 +220,7 @@ func openMediaResponse(ctx context.Context, mediaURL string, response *http.Resp
 		return nil, errors.New("missing media response body")
 	}
 	body := limitMediaBody(ctx, response.Body, limit)
+	response.Body = body
 	body.contentLength = response.ContentLength
 	body.contentType = response.Header.Get("Content-Type")
 	if response.Request != nil {
@@ -298,6 +299,9 @@ func fetchStreamWithClient(ctx context.Context, mediaURL string, client *http.Cl
 	if err != nil {
 		return nil, nil, err
 	}
+	if response != nil && response.Body != nil {
+		defer func() { _ = response.Body.Close() }()
+	}
 	return spoolHTTPMedia(ctx, mediaURL, response, client, solver, limit)
 }
 
@@ -369,6 +373,9 @@ func FetchStreamFromURL(media string) (io.ReadCloser, func(), error) {
 	response, err := requestURLStream(ctx, media)
 	if err != nil {
 		return nil, nil, err
+	}
+	if response != nil && response.Body != nil {
+		defer func() { _ = response.Body.Close() }()
 	}
 	file, cleanup, err := SpoolMediaResponse(ctx, media, response)
 	if err != nil {

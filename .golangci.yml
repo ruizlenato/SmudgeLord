@@ -5,6 +5,9 @@ run:
 
 linters:
   enable:
+    - bodyclose
+    - durationcheck
+    - errorlint
     - rowserrcheck
   settings:
     errcheck:

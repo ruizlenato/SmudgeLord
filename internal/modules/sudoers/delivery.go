@@ -119,7 +119,7 @@ func sendAnnounceOnce(ctx context.Context, b *gotgbot.Bot, chatID int64, content
 		if classicErr == nil {
 			return "", nil
 		}
-		return "classic", fmt.Errorf("rich: %v | classic: %w", err, classicErr)
+		return "classic", fmt.Errorf("rich: %s | classic: %w", err.Error(), classicErr)
 	}
 
 	_, err := b.SendMessageWithContext(ctx, chatID, content.text, &gotgbot.SendMessageOpts{Entities: content.entities})

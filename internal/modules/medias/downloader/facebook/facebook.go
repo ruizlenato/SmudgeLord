@@ -650,6 +650,9 @@ func downloadToTempFile(mediaURL string) (*os.File, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if response != nil && response.Body != nil {
+		defer func() { _ = response.Body.Close() }()
+	}
 	return downloader.SpoolMediaResponse(ctx, mediaURL, response)
 }
 

@@ -199,7 +199,7 @@ func SetMediaCache(delivery DeliveredMedia, postInfo PostInfo) error {
 
 	jsonValue, err := json.Marshal(album)
 	if err != nil {
-		return fmt.Errorf("couldn't marshal JSON: %v", err)
+		return fmt.Errorf("couldn't marshal JSON: %w", err)
 	}
 
 	return cache.SetCacheBytes(postInfo.mediaCacheKey, jsonValue, 48*time.Hour)
