@@ -7,6 +7,7 @@ import (
 	"html"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"path"
 	"regexp"
@@ -31,9 +32,12 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return postInfo
 	}
 
-	data := handler.getSubstackData()
+	data, err := handler.getSubstackData()
+	if err != nil {
+		return downloader.NewErrorPostInfo(cacheID, err)
+	}
 	if data == nil {
-		return downloader.PostInfo{}
+		return downloader.NewUnavailablePostInfo(cacheID)
 	}
 
 	medias, cleanup, incomplete := handler.processMedia(data)
@@ -59,32 +63,38 @@ func (h *Handler) setPostID(url string) bool {
 	return true
 }
 
-func (h *Handler) getSubstackData() APIData {
-	response, err := httpclient.Request(fmt.Sprintf("https://substack.com/api/v1/reader/comment/%s", h.postID), httpclient.RequestParams{
+func (h *Handler) getSubstackData() (APIData, error) {
+	endpoint := "https://substack.com/api/v1/reader/comment/" + h.postID
+	response, err := httpclient.Request(endpoint, httpclient.RequestParams{
 		Method: "GET",
 		Headers: map[string]string{
 			"User-Agent": downloader.GenericHeaders["User-Agent"],
 			"Accept":     "application/json",
 		},
 	})
-	if err != nil || response == nil || response.Body == nil {
-		return nil
+	if err != nil {
+		return nil, err
 	}
 	defer response.Body.Close()
-
-	if response.StatusCode != 200 {
-		return nil
+	if response.StatusCode != http.StatusOK {
+		if response.StatusCode == http.StatusNotFound {
+			var failure struct {
+				Error string `json:"error"`
+			}
+			if json.NewDecoder(response.Body).Decode(&failure) == nil && failure.Error == "Comment not found" {
+				return nil, nil
+			}
+		}
+		return nil, &downloader.HTTPStatusError{Code: response.StatusCode, URL: endpoint}
 	}
-
 	var data APIData
 	if err := json.NewDecoder(response.Body).Decode(&data); err != nil {
-		slog.Error("Failed to unmarshal Substack JSON",
-			"Post Info", h.postID,
-			"Error", err.Error())
-		return nil
+		return nil, err
 	}
-
-	return data
+	if data == nil || data.Item.Comment.ID == 0 {
+		return nil, fmt.Errorf("missing Substack comment")
+	}
+	return data, nil
 }
 
 func getCaption(data APIData) string {

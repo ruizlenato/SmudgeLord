@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"net/http"
 	"path"
 	"regexp"
 	"strconv"
@@ -31,9 +32,12 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return postInfo
 	}
 
-	blueskyData := handler.getBlueskyData()
+	blueskyData, err := handler.getBlueskyData()
+	if err != nil {
+		return downloader.NewErrorPostInfo(handler.postID, err)
+	}
 	if blueskyData == nil {
-		return downloader.PostInfo{}
+		return downloader.NewUnavailablePostInfo(handler.postID)
 	}
 
 	medias, cleanup := handler.processMedia(blueskyData)
@@ -71,8 +75,9 @@ func (h *Handler) setPostID(url string) bool {
 	return false
 }
 
-func (h *Handler) getBlueskyData() BlueskyData {
-	response, err := httpclient.Request("https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread", httpclient.RequestParams{
+func (h *Handler) getBlueskyData() (BlueskyData, error) {
+	const endpoint = "https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread"
+	response, err := httpclient.Request(endpoint, httpclient.RequestParams{
 		Method: "GET",
 		Headers: map[string]string{
 			"User-Agent":   downloader.GenericHeaders["User-Agent"],
@@ -83,22 +88,32 @@ func (h *Handler) getBlueskyData() BlueskyData {
 			"depth": "0",
 		},
 	})
-
-	if err != nil || response.Body == nil {
-		return nil
+	if err != nil {
+		return nil, err
 	}
 	defer response.Body.Close()
-
 	var data BlueskyData
 	err = json.NewDecoder(response.Body).Decode(&data)
-	if err != nil {
-		slog.Error("Failed to unmarshal JSON",
-			"Post Info", []string{h.username, h.postID},
-			"Error", err.Error())
-		return nil
+	if response.StatusCode != http.StatusOK {
+		if (response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusNotFound) && err == nil && data != nil && data.Error == "NotFound" {
+			return nil, nil
+		}
+		return nil, &downloader.HTTPStatusError{Code: response.StatusCode, URL: endpoint}
 	}
-
-	return data
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		return nil, fmt.Errorf("empty Bluesky response")
+	}
+	switch data.Thread.Type {
+	case "app.bsky.feed.defs#notFoundPost", "app.bsky.feed.defs#blockedPost":
+		return nil, nil
+	}
+	if data.Thread.Post.URI == "" {
+		return nil, fmt.Errorf("missing Bluesky post")
+	}
+	return data, nil
 }
 
 func getCaption(bluesky BlueskyData) string {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"net/http"
 	"regexp"
 	"slices"
 	"sort"
@@ -58,25 +59,30 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 		return postInfo
 	}
 
-	twitterData, unavailableReason := handler.getTwitterData()
-	if twitterData == nil {
-		fxTwitterData := handler.getFxTwitterData()
-		if fxTwitterData != nil {
-			postInfo, cleanup := handler.processFxTwitterAPI(fxTwitterData)
-			postInfo.Cleanup = downloader.CombineCleanups(postInfo.Cleanup, cleanup)
-			return key.Bind(postInfo)
-		}
-		if vxTwitterData := handler.getVxTwitterData(); vxTwitterData != nil {
-			handler.username = vxTwitterData.Tweet.Author.ScreenName
-			postInfo, cleanup := handler.processFxTwitterAPI(vxTwitterData)
-			postInfo.Cleanup = downloader.CombineCleanups(postInfo.Cleanup, cleanup)
-			return key.Bind(postInfo)
-		}
-		if unavailableReason != "" {
-			slog.Info("Twitter post unavailable", "Post ID", handler.postID, "Reason", unavailableReason)
-			return downloader.NewUnavailablePostInfoWithReason(handler.postID, unavailableReason)
-		}
+	twitterData, reason := handler.getTwitterData()
+	switch reason {
+	case "private":
+		return downloader.NewErrorPostInfo(handler.postID, downloader.ErrPrivateMedia)
+	case "deleted":
 		return downloader.NewUnavailablePostInfo(handler.postID)
+	}
+	if twitterData == nil {
+		for _, fetch := range []func() *FxTwitterAPIData{handler.getFxTwitterData, handler.getVxTwitterData} {
+			if data := fetch(); data != nil {
+				handler.username = data.Tweet.Author.ScreenName
+				postInfo, cleanup := handler.processFxTwitterAPI(data)
+				postInfo.Cleanup = downloader.CombineCleanups(postInfo.Cleanup, cleanup)
+				return key.Bind(postInfo)
+			}
+		}
+		switch reason {
+		case "age-restricted":
+			return downloader.NewUnavailablePostInfoWithReason(handler.postID, reason)
+		case "unavailable":
+			return downloader.NewUnavailablePostInfo(handler.postID)
+		default:
+			return downloader.NewErrorPostInfo(handler.postID, errors.New("no Twitter provider returned post data"))
+		}
 	}
 
 	handler.username = (*twitterData).Data.TweetResult.Core.UserResults.Result.Legacy.ScreenName
@@ -414,18 +420,21 @@ func (h *Handler) getGuestToken() string {
 	return res.GuestToken
 }
 
-func isAgeRestrictedResult(res Result) bool {
-	if res.Typename == "TweetTombstone" {
-		return true
+func tweetUnavailableReason(res Result) string {
+	if res.Reason != nil {
+		switch *res.Reason {
+		case "NsfwLoggedOut", "NsfwViewerHasNoStatedAge", "NsfwViewerIsUnderage":
+			return "age-restricted"
+		case "Protected":
+			return "private"
+		case "Deleted":
+			return "deleted"
+		}
 	}
-	if res.Reason == nil {
-		return false
+	if res.Typename == "TweetTombstone" || res.Typename == "TweetUnavailable" {
+		return "unavailable"
 	}
-	switch *res.Reason {
-	case "NsfwLoggedOut", "NsfwViewerHasNoStatedAge", "NsfwViewerIsUnderage":
-		return true
-	}
-	return false
+	return ""
 }
 
 func (h *Handler) getTwitterData() (*TwitterAPIData, string) {
@@ -498,25 +507,22 @@ func (h *Handler) getTwitterData() (*TwitterAPIData, string) {
 	}
 	defer response.Body.Close()
 
-	var twitterAPIData *TwitterAPIData
-	err = json.NewDecoder(response.Body).Decode(&twitterAPIData)
-	if err != nil {
+	if response.StatusCode != http.StatusOK {
+		return nil, ""
+	}
+	var twitterAPIData TwitterAPIData
+	if err := json.NewDecoder(response.Body).Decode(&twitterAPIData); err != nil || twitterAPIData == nil || twitterAPIData.Data.TweetResult == nil {
+		return nil, ""
+	}
+	result := twitterAPIData.Data.TweetResult
+	if reason := tweetUnavailableReason(result.Result); reason != "" {
+		return nil, reason
+	}
+	if result.Legacy == nil || result.Core.UserResults.Result.Legacy == nil {
 		return nil, ""
 	}
 
-	if twitterAPIData != nil &&
-		(*twitterAPIData).Data.TweetResult != nil &&
-		isAgeRestrictedResult((*twitterAPIData).Data.TweetResult.Result) {
-		return nil, "age-restricted"
-	}
-
-	if twitterAPIData == nil ||
-		(*twitterAPIData).Data.TweetResult == nil ||
-		(*twitterAPIData).Data.TweetResult.Legacy == nil {
-		return nil, ""
-	}
-
-	return twitterAPIData, ""
+	return &twitterAPIData, ""
 }
 
 func (h *Handler) getFxTwitterData() *FxTwitterAPIData {
@@ -530,6 +536,9 @@ func (h *Handler) getFxTwitterData() *FxTwitterAPIData {
 		return nil
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil
+	}
 
 	var fxTwitterAPIData *FxTwitterAPIData
 	err = json.NewDecoder(response.Body).Decode(&fxTwitterAPIData)
@@ -537,7 +546,7 @@ func (h *Handler) getFxTwitterData() *FxTwitterAPIData {
 		return nil
 	}
 
-	if fxTwitterAPIData == nil || fxTwitterAPIData.Code != 200 {
+	if fxTwitterAPIData == nil || fxTwitterAPIData.Code != http.StatusOK || fxTwitterAPIData.Tweet.Author.ScreenName == "" {
 		return nil
 	}
 
@@ -555,9 +564,12 @@ func (h *Handler) getVxTwitterData() *FxTwitterAPIData {
 		return nil
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil
+	}
 
 	var vxTwitterData VxTwitterTweet
-	if err := json.NewDecoder(response.Body).Decode(&vxTwitterData); err != nil || vxTwitterData.TweetID == "" {
+	if err := json.NewDecoder(response.Body).Decode(&vxTwitterData); err != nil || vxTwitterData.TweetID != h.postID {
 		return nil
 	}
 

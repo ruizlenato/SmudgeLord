@@ -7,11 +7,13 @@ type Handler struct {
 }
 
 type BlueskyData *struct {
+	Error  string `json:"error"`
 	Thread Thread `json:"thread"`
 }
 
 type Thread struct {
-	Post Post `json:"post"`
+	Type string `json:"$type"`
+	Post Post   `json:"post"`
 }
 
 type Post struct {
