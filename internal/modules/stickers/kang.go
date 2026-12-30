@@ -131,8 +131,12 @@ func kangPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 		return nil
 	}
 	key := kangCacheKey("kang", chat.Id, ctx.CallbackQuery.From.Id, msgID)
-	payload, err := cache.GetCache(key)
-	if err != nil || payload == "" {
+	payload, found, err := cache.Lookup(key)
+	if err != nil {
+		answerKangErrorCallback(b, ctx.CallbackQuery.Id, ctx.CallbackQuery.From.Id, i18n, "Couldn't read cached kang data", err)
+		return nil
+	}
+	if !found {
 		_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n("sticker-kang-expired"), ShowAlert: true})
 		return nil
 	}
@@ -312,8 +316,12 @@ func createNewPackCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	userID := ctx.CallbackQuery.From.Id
 	cacheKey := kangCacheKey("kangFull", ctx.CallbackQuery.Message.GetChat().Id, userID, msgID)
-	payload, err := cache.GetCache(cacheKey)
-	if err != nil || payload == "" {
+	payload, found, err := cache.Lookup(cacheKey)
+	if err != nil {
+		answerKangErrorCallback(b, ctx.CallbackQuery.Id, userID, i18n, "Couldn't read full-pack kang data", err)
+		return nil
+	}
+	if !found {
 		_, _ = b.AnswerCallbackQuery(ctx.CallbackQuery.Id, &gotgbot.AnswerCallbackQueryOpts{Text: i18n("sticker-kang-expired"), ShowAlert: true})
 		return nil
 	}

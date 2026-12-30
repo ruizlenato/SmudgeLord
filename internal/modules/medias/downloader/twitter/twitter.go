@@ -380,7 +380,7 @@ func (h *Handler) downloadMedia(twitterMedia Media, showCaptionAbove bool) (gotg
 }
 
 func (h *Handler) getGuestToken() string {
-	if token, err := cache.GetCache("twitter_guest_token"); token != "" && err == nil {
+	if token, found, err := cache.Lookup("twitter_guest_token"); err == nil && found && token != "" {
 		return token
 	}
 

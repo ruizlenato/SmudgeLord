@@ -205,8 +205,8 @@ func collageHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	})
 
 	cacheKey := collageResultCacheKey(lastFMUsername, collageType, period, gridSize, withText)
-	collageBytes, err := cache.GetCacheBytes(cacheKey)
-	if err != nil || len(collageBytes) == 0 {
+	collageBytes, found, err := cache.LookupBytes(cacheKey)
+	if err != nil || !found || len(collageBytes) == 0 {
 		collageBytes, err = buildLastFMCollage(collageType, period, lastFMUsername, gridSize, withText)
 		if err == nil && len(collageBytes) > 0 {
 			_ = cache.SetCacheBytes(cacheKey, collageBytes, 5*time.Minute)
@@ -320,8 +320,8 @@ func collageCallbackHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 
 	cacheKey := collageResultCacheKey(username, collageType, period, gridSize, withText)
-	collageBytes, err := cache.GetCacheBytes(cacheKey)
-	if err != nil || len(collageBytes) == 0 {
+	collageBytes, found, err := cache.LookupBytes(cacheKey)
+	if err != nil || !found || len(collageBytes) == 0 {
 		collageBytes, err = buildLastFMCollage(collageType, period, username, gridSize, withText)
 		if err == nil && len(collageBytes) > 0 {
 			_ = cache.SetCacheBytes(cacheKey, collageBytes, 5*time.Minute)

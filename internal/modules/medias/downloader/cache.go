@@ -17,6 +17,8 @@ import (
 
 var ErrNoCacheableMedia = errors.New("no cacheable media in sent messages")
 
+var errMediaCacheMiss = errors.New("media cache miss")
+
 type DeliveredMedia struct {
 	files       []deliveredFile
 	article     bool
@@ -220,9 +222,12 @@ func sanitizeCaptionForCache(caption string) string {
 }
 
 func GetMediaCache(postID string) (PostInfo, error) {
-	cached, err := cache.GetCache("media-cache:" + postID)
+	cached, found, err := cache.Lookup("media-cache:" + postID)
 	if err != nil {
 		return PostInfo{}, err
+	}
+	if !found {
+		return PostInfo{}, errMediaCacheMiss
 	}
 	return decodeMediaCache(postID, cached)
 }
@@ -300,8 +305,11 @@ func decodeCachedMedia(raw string, invertMedia, streaming bool) gotgbot.InputMed
 func SetYoutubeCache(replied *gotgbot.Message, youtubeID string) error {
 	var youtube YouTube
 
-	cached, _ := cache.GetCache("youtube-cache:" + youtubeID)
-	if cached != "" {
+	cached, found, err := cache.Lookup("youtube-cache:" + youtubeID)
+	if err != nil && !errors.Is(err, cache.ErrRedisUnavailable) {
+		return err
+	}
+	if found {
 		if err := json.Unmarshal([]byte(cached), &youtube); err != nil {
 			return fmt.Errorf("couldn't unmarshal youtube JSON: %w", err)
 		}
@@ -333,9 +341,12 @@ func SetYoutubeCache(replied *gotgbot.Message, youtubeID string) error {
 }
 
 func GetYoutubeCache(youtubeID string, format string) (string, string, error) {
-	cached, err := cache.GetCache("youtube-cache:" + youtubeID)
+	cached, found, err := cache.Lookup("youtube-cache:" + youtubeID)
 	if err != nil {
 		return "", "", err
+	}
+	if !found {
+		return "", "", errMediaCacheMiss
 	}
 
 	var youtube YouTube

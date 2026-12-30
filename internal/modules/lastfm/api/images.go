@@ -278,8 +278,8 @@ func isUsableArtistImageURL(raw string) bool {
 }
 
 func (lfm *LastFM) getArtistImageCache(key string) string {
-	val, err := cache.GetCache("lastfm:artist_image:" + key)
-	if err != nil {
+	val, found, err := cache.Lookup("lastfm:artist_image:" + key)
+	if err != nil || !found {
 		return ""
 	}
 	return strings.TrimSpace(val)
@@ -293,8 +293,8 @@ func (lfm *LastFM) setArtistImageCache(key, url string, ttl time.Duration) {
 }
 
 func (lfm *LastFM) getAlbumImageCache(key string) string {
-	val, err := cache.GetCache("lastfm:album_image:" + key)
-	if err != nil {
+	val, found, err := cache.Lookup("lastfm:album_image:" + key)
+	if err != nil || !found {
 		return ""
 	}
 	return strings.TrimSpace(val)

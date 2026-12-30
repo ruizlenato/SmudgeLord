@@ -47,7 +47,9 @@ func mutateCache(key string, write func(context.Context, *redis.Client) error, f
 	return storeFallback(key, fallback(startedAt))
 }
 
-func getCacheValue(key string) (string, bool, error) {
+var ErrRedisUnavailable = errors.New("Redis cache unavailable")
+
+func Lookup(key string) (string, bool, error) {
 	lock := cacheKeyLock(key)
 	lock.Lock()
 	defer lock.Unlock()
@@ -60,9 +62,12 @@ func getCacheValue(key string) (string, bool, error) {
 	}
 
 	r := backend.Load()
+	if r == nil {
+		return "", false, nil
+	}
 	client := r.client()
 	if client == nil {
-		return "", false, nil
+		return "", false, ErrRedisUnavailable
 	}
 
 	ctx, cancel := context.WithTimeout(r.ctx, redisOpTimeout)
@@ -70,7 +75,7 @@ func getCacheValue(key string) (string, bool, error) {
 	value, err := client.Get(ctx, key).Result()
 	if err != nil && !errors.Is(err, redis.Nil) {
 		markRedisUnhealthy(client)
-		return "", false, err
+		return "", false, errors.Join(ErrRedisUnavailable, err)
 	}
 
 	return value, err == nil, nil
@@ -80,21 +85,16 @@ func SetCache(key string, value any, expiration time.Duration) error {
 	return setCacheValue(key, value, expiration)
 }
 
-func GetCache(key string) (string, error) {
-	value, _, err := getCacheValue(key)
-	return value, err
-}
-
 func SetCacheBytes(key string, value []byte, expiration time.Duration) error {
 	return setCacheValue(key, value, expiration)
 }
 
-func GetCacheBytes(key string) ([]byte, error) {
-	value, ok, err := getCacheValue(key)
-	if !ok {
-		return nil, err
+func LookupBytes(key string) ([]byte, bool, error) {
+	value, found, err := Lookup(key)
+	if !found {
+		return nil, false, err
 	}
-	return []byte(value), nil
+	return []byte(value), true, nil
 }
 
 func DeleteCache(key string) error {

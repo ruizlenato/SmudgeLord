@@ -158,7 +158,7 @@ func fetchCollageImage(url string) (image.Image, error) {
 	}
 
 	cacheKey := collageImageCacheKey(url)
-	if raw, err := cache.GetCacheBytes(cacheKey); err == nil && len(raw) > 0 {
+	if raw, found, err := cache.LookupBytes(cacheKey); err == nil && found && len(raw) > 0 {
 		img, _, decodeErr := image.Decode(bytes.NewReader(raw))
 		if decodeErr == nil {
 			return img, nil
@@ -202,7 +202,7 @@ func fetchCollageTile(item lastfmapi.TopCollageItem, collageType string, size in
 	}
 
 	tileKey := collageTileCacheKey(item, collageType, size)
-	if raw, err := cache.GetCacheBytes(tileKey); err == nil && len(raw) > 0 {
+	if raw, found, err := cache.LookupBytes(tileKey); err == nil && found && len(raw) > 0 {
 		img, _, decodeErr := image.Decode(bytes.NewReader(raw))
 		if decodeErr == nil {
 			return img, nil
