@@ -45,11 +45,12 @@ func initializeServices(b *gotgbot.Bot, ctx context.Context, logChatID int64) er
 	}
 	slog.Info("database ready")
 
-	if err := cache.RedisClient(config.RedisAddr, config.RedisPassword, config.RedisDB); err != nil {
-		fmt.Println("\033[0;31mRedis cache is currently unavailable.\033[0m")
-		slog.Warn("redis cache unavailable", "error", err)
+	if !config.RedisEnabled {
+		slog.Info("Redis disabled, using in-memory cache")
+	} else if err := cache.RedisClient(config.RedisAddr, config.RedisPassword, config.RedisDB); err != nil {
+		slog.Warn("Redis unavailable, using in-memory cache", "error", err)
 	} else {
-		slog.Info("redis cache connected")
+		slog.Info("Redis cache connected")
 	}
 
 	slog.Info("services initialized")

@@ -30,6 +30,7 @@ var (
 	Socks5Proxies       []string
 	OwnerID             int64
 	LogChannelID        int64
+	RedisEnabled        = true
 	RedisAddr           = defaultRedisAddr
 	RedisPassword       string
 	RedisDB             int
@@ -91,19 +92,30 @@ func Load() error {
 	}
 	OwnerID = ownerID
 
-	RedisAddr = strings.TrimSpace(os.Getenv("REDIS_ADDR"))
-	if RedisAddr == "" {
-		RedisAddr = defaultRedisAddr
-	}
-	RedisPassword = os.Getenv("REDIS_PASSWORD")
-
-	RedisDB = 0
-	if rawRedisDB := strings.TrimSpace(os.Getenv("REDIS_DB")); rawRedisDB != "" {
-		redisDB, err := strconv.Atoi(rawRedisDB)
-		if err != nil || redisDB < 0 {
-			return fmt.Errorf(`invalid "REDIS_DB": %q`, rawRedisDB)
+	RedisEnabled = true
+	if raw := strings.TrimSpace(os.Getenv("REDIS_ENABLED")); raw != "" {
+		enabled, err := strconv.ParseBool(raw)
+		if err != nil {
+			return fmt.Errorf(`invalid "REDIS_ENABLED": %q`, raw)
 		}
-		RedisDB = redisDB
+		RedisEnabled = enabled
+	}
+	RedisAddr = defaultRedisAddr
+	RedisPassword = ""
+	RedisDB = 0
+	if RedisEnabled {
+		if addr := strings.TrimSpace(os.Getenv("REDIS_ADDR")); addr != "" {
+			RedisAddr = addr
+		}
+		RedisPassword = os.Getenv("REDIS_PASSWORD")
+
+		if rawRedisDB := strings.TrimSpace(os.Getenv("REDIS_DB")); rawRedisDB != "" {
+			redisDB, err := strconv.Atoi(rawRedisDB)
+			if err != nil || redisDB < 0 {
+				return fmt.Errorf(`invalid "REDIS_DB": %q`, rawRedisDB)
+			}
+			RedisDB = redisDB
+		}
 	}
 
 	WeatherAPIKey = strings.TrimSpace(os.Getenv("WEATHER_API_KEY"))
