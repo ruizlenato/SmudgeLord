@@ -26,7 +26,8 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 		return downloader.NewNoMediaPostInfo("")
 	}
 
-	if postInfo, err := downloader.GetMediaCache(handler.postID); err == nil {
+	key := downloader.NewMediaCacheKey(downloader.CacheInstagram, handler.postID)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -47,7 +48,7 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 	if len(postInfo.Medias) > 0 && utf8.RuneCountInString(postInfo.Caption) > 1024 && !opts.BotPremium {
 		postInfo.Article = buildArticle(postInfo)
 	}
-	return postInfo
+	return key.Bind(postInfo)
 }
 
 func buildArticle(postInfo downloader.PostInfo) *downloader.ArticleContent {

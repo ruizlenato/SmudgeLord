@@ -85,7 +85,8 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	if postInfo, err := downloader.GetMediaCache(videoID); err == nil {
+	key := downloader.FacebookMediaCacheKey("video", videoID)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -100,12 +101,13 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		slog.Debug("Facebook: no video URLs found", "ID", videoID)
 		return downloader.NewNoMediaPostInfo(videoID)
 	}
-	return postInfo
+	return key.Bind(postInfo)
 }
 
 func handleMarketplaceItem(itemID string) downloader.PostInfo {
 	cacheID := "marketplace-" + itemID
-	if postInfo, err := downloader.GetMediaCache(cacheID); err == nil {
+	key := downloader.FacebookMediaCacheKey("marketplace", cacheID)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -127,7 +129,7 @@ func handleMarketplaceItem(itemID string) downloader.PostInfo {
 	}
 
 	if postInfo, ok := tryVideoFromHTML(htmlContent, cacheID); ok {
-		return postInfo
+		return key.Bind(postInfo)
 	}
 
 	photoURLs := extractMarketplacePhotoURLs(htmlContent)
@@ -144,13 +146,13 @@ func handleMarketplaceItem(itemID string) downloader.PostInfo {
 
 	title, price, seller, description := extractMarketplaceListingInfo(htmlContent)
 
-	return downloader.PostInfo{
+	return key.Bind(downloader.PostInfo{
 		ID:         cacheID,
 		Caption:    buildMarketplaceCaption(title, price, seller, description),
 		Medias:     medias,
 		Incomplete: incomplete,
 		Cleanup:    cleanup,
-	}
+	})
 }
 
 func extractMarketplacePhotoURLs(htmlContent string) []string {
@@ -314,7 +316,8 @@ func buildMarketplaceCaption(title, price, seller, description string) string {
 }
 
 func handleShareP(shareCode string) downloader.PostInfo {
-	if postInfo, err := downloader.GetMediaCache(shareCode); err == nil {
+	key := downloader.FacebookMediaCacheKey("share", shareCode)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -326,7 +329,7 @@ func handleShareP(shareCode string) downloader.PostInfo {
 	}
 
 	if postInfo, ok := tryVideoFromHTML(htmlContent, shareCode); ok {
-		return postInfo
+		return key.Bind(postInfo)
 	}
 
 	photoURLs := extractPhotoURLs(htmlContent)
@@ -347,13 +350,13 @@ func handleShareP(shareCode string) downloader.PostInfo {
 		description = extractMetaContent(htmlContent, ogDescRegex)
 	}
 
-	return downloader.PostInfo{
+	return key.Bind(downloader.PostInfo{
 		ID:         shareCode,
 		Caption:    buildCaption(authorName, description),
 		Medias:     medias,
 		Incomplete: incomplete,
 		Cleanup:    cleanup,
-	}
+	})
 }
 
 func tryVideoFromHTML(htmlContent, id string) (downloader.PostInfo, bool) {

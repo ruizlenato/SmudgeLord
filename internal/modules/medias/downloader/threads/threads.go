@@ -27,7 +27,8 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	if postInfo, err := downloader.GetMediaCache(handler.postID); err == nil {
+	key := downloader.NewMediaCacheKey(downloader.CacheThreads, handler.postID)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -70,7 +71,7 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	}
 
 	postInfo.Incomplete = handler.incomplete
-	return postInfo
+	return key.Bind(postInfo)
 }
 
 const threadsShortcodeAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"

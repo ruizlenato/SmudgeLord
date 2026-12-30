@@ -26,8 +26,8 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	postInfo, err := downloader.GetMediaCache(handler.postID)
-	if err == nil {
+	key := downloader.BlueskyMediaCacheKey(handler.username, handler.postID)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -38,7 +38,7 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 
 	medias, cleanup := handler.processMedia(blueskyData)
 
-	postInfo = downloader.PostInfo{
+	postInfo := downloader.PostInfo{
 		ID:      handler.postID,
 		Medias:  medias,
 		Caption: getCaption(blueskyData),
@@ -61,7 +61,7 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	}
 
 	postInfo.Incomplete = handler.incomplete
-	return postInfo
+	return key.Bind(postInfo)
 }
 
 func (h *Handler) setPostID(url string) bool {

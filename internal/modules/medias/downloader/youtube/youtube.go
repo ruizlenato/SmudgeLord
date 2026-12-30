@@ -608,7 +608,7 @@ func ThumbnailURL(video *youtubedl.Video) string {
 func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 	videoID, idErr := youtubedl.ExtractVideoID(videoURL)
 	if idErr == nil {
-		if postInfo, err := downloader.GetMediaCache(videoID); err == nil {
+		if postInfo, found, err := downloader.GetMediaCache(downloader.NewMediaCacheKey(downloader.CacheYouTube, videoID)); err == nil && found {
 			return postInfo
 		}
 	}
@@ -633,7 +633,8 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	if postInfo, err := downloader.GetMediaCache(video.ID); err == nil {
+	key := downloader.NewMediaCacheKey(downloader.CacheYouTube, video.ID)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -676,7 +677,7 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 	}
 
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-YouTube_%s_%s.mp4", video.Author, video.Title))
-	return downloader.PostInfo{
+	return downloader.NewMediaCacheKey(downloader.CacheYouTube, video.ID).Bind(downloader.PostInfo{
 		ID: video.ID,
 		Medias: []gotgbot.InputMedia{&gotgbot.InputMediaVideo{
 			Media:             downloader.InputFileFromReader(filename, mergedFile),
@@ -686,5 +687,5 @@ func Handle(videoURL string, _ downloader.Options) downloader.PostInfo {
 		}},
 		Caption: fmt.Sprintf("<b>%s:</b> %s", html.EscapeString(video.Author), html.EscapeString(video.Title)),
 		Cleanup: mergedCleanup,
-	}
+	})
 }

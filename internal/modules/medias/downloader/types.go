@@ -40,6 +40,7 @@ type PostInfo struct {
 	ID                          string
 	Caption                     string
 	Service                     string
+	mediaCacheKey               string
 	InvertMedia                 bool
 	Article                     *ArticleContent
 	Incomplete                  bool

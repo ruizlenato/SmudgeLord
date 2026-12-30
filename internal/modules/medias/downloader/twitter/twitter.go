@@ -48,7 +48,8 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	if postInfo, err := downloader.GetMediaCache(handler.postID); err == nil {
+	key := downloader.TwitterMediaCacheKey(handler.postID, opts)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -58,13 +59,13 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 		if fxTwitterData != nil {
 			postInfo, cleanup := handler.processFxTwitterAPI(fxTwitterData)
 			postInfo.Cleanup = downloader.CombineCleanups(postInfo.Cleanup, cleanup)
-			return postInfo
+			return key.Bind(postInfo)
 		}
 		if vxTwitterData := handler.getVxTwitterData(); vxTwitterData != nil {
 			handler.username = vxTwitterData.Tweet.Author.ScreenName
 			postInfo, cleanup := handler.processFxTwitterAPI(vxTwitterData)
 			postInfo.Cleanup = downloader.CombineCleanups(postInfo.Cleanup, cleanup)
-			return postInfo
+			return key.Bind(postInfo)
 		}
 		if unavailableReason != "" {
 			slog.Info("Twitter post unavailable", "Post ID", handler.postID, "Reason", unavailableReason)
@@ -76,7 +77,7 @@ func Handle(text string, opts downloader.Options) downloader.PostInfo {
 	handler.username = (*twitterData).Data.TweetResult.Core.UserResults.Result.Legacy.ScreenName
 	postInfo, cleanup := handler.processTwitterAPI(twitterData)
 	postInfo.Cleanup = downloader.CombineCleanups(postInfo.Cleanup, cleanup)
-	return postInfo
+	return key.Bind(postInfo)
 }
 
 func (h *Handler) setPostID(url string) bool {

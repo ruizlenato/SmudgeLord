@@ -26,7 +26,8 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	}
 
 	cacheID := fmt.Sprintf("substack:%s", handler.postID)
-	if postInfo, err := downloader.GetMediaCache(cacheID); err == nil {
+	key := downloader.NewMediaCacheKey(downloader.CacheSubstack, cacheID)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -37,12 +38,12 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 
 	medias, cleanup := handler.processMedia(data)
 
-	return downloader.PostInfo{
+	return key.Bind(downloader.PostInfo{
 		ID:      cacheID,
 		Medias:  medias,
 		Caption: getCaption(data),
 		Cleanup: cleanup,
-	}
+	})
 }
 
 func (h *Handler) setPostID(url string) bool {

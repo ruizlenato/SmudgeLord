@@ -123,7 +123,8 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 
 	postID := fmt.Sprintf("%s/%s", handler.subreddit, handler.postID)
 
-	if postInfo, err := downloader.GetMediaCache(postID); err == nil {
+	key := downloader.NewMediaCacheKey(downloader.CacheReddit, postID)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -135,12 +136,12 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	return downloader.PostInfo{
+	return key.Bind(downloader.PostInfo{
 		ID:      postID,
 		Medias:  medias,
 		Caption: caption,
 		Cleanup: cleanup,
-	}
+	})
 }
 
 func (h *Handler) setPostID(url string) bool {

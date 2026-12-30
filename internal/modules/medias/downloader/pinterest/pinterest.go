@@ -30,7 +30,8 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	if postInfo, err := downloader.GetMediaCache(handler.postID); err == nil {
+	key := downloader.NewMediaCacheKey(downloader.CachePinterest, handler.postID)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -39,13 +40,13 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{ID: handler.postID, NoMedia: true, Cleanup: cleanup, Incomplete: handler.incomplete}
 	}
 
-	return downloader.PostInfo{
+	return key.Bind(downloader.PostInfo{
 		ID:         handler.postID,
 		Medias:     medias,
 		Caption:    caption,
 		Cleanup:    cleanup,
 		Incomplete: handler.incomplete,
-	}
+	})
 }
 
 func (h *Handler) setPostID(url string) bool {

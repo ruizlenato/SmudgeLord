@@ -133,7 +133,8 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	if postInfo, err := downloader.GetMediaCache(handler.postID); err == nil {
+	key := downloader.NewMediaCacheKey(downloader.CacheTikTok, handler.postID)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -160,7 +161,7 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 			postInfo.Medias, cleanup = handler.handleVideo(tikTokData)
 		}
 		postInfo.Cleanup = downloader.CombineCleanups(cleanup)
-		return postInfo
+		return key.Bind(postInfo)
 	}
 
 	if handler.mediaUnavailable {

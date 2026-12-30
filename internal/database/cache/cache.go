@@ -52,41 +52,59 @@ func mutateCache(key string, write func(context.Context, *redis.Client) error, f
 var ErrRedisUnavailable = errors.New("Redis cache unavailable")
 
 func Lookup(key string) (string, bool, error) {
-	value, found, err := lookup(key)
-	metrics.RecordCache(found, err)
-	return value, found, err
+	return LookupWithLegacy(key, "")
 }
 
-func lookup(key string) (string, bool, error) {
+func LookupWithLegacy(key, legacyKey string) (string, bool, error) {
+	value, state, err := lookup(key)
+	if err == nil && state == cacheMiss && legacyKey != "" {
+		value, state, err = lookup(legacyKey)
+	}
+	metrics.RecordCache(state == cacheHit, err)
+	return value, state == cacheHit, err
+}
+
+type lookupState uint8
+
+const (
+	cacheMiss lookupState = iota
+	cacheHit
+	cacheDeleted
+)
+
+func lookup(key string) (string, lookupState, error) {
 	lock := cacheKeyLock(key)
 	lock.Lock()
 	defer lock.Unlock()
 
 	if entry, ok := loadFallback(key); ok {
 		if entry.hasValue() {
-			return entry.value, true, nil
+			return entry.value, cacheHit, nil
 		}
-		return "", false, nil
+		return "", cacheDeleted, nil
 	}
 
 	r := backend.Load()
 	if r == nil {
-		return "", false, nil
+		return "", cacheMiss, nil
 	}
 	client := r.client()
 	if client == nil {
-		return "", false, ErrRedisUnavailable
+		return "", cacheMiss, ErrRedisUnavailable
 	}
 
 	ctx, cancel := context.WithTimeout(r.ctx, redisOpTimeout)
 	defer cancel()
 	value, err := client.Get(ctx, key).Result()
-	if err != nil && !errors.Is(err, redis.Nil) {
+	if err == nil {
+		return value, cacheHit, nil
+	}
+	if !errors.Is(err, redis.Nil) {
 		markRedisUnhealthy(client)
-		return "", false, errors.Join(ErrRedisUnavailable, err)
+		return "", cacheMiss, errors.Join(ErrRedisUnavailable, err)
 	}
 
-	return value, err == nil, nil
+	return "", cacheMiss, nil
 }
 
 func SetCache(key string, value any, expiration time.Duration) error {

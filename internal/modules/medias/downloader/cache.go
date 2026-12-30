@@ -191,6 +191,9 @@ func (delivery DeliveredMedia) cacheEntry(post PostInfo) (Medias, error) {
 }
 
 func SetMediaCache(delivery DeliveredMedia, postInfo PostInfo) error {
+	if postInfo.mediaCacheKey == "" {
+		return ErrNoCacheableMedia
+	}
 	album, err := delivery.cacheEntry(postInfo)
 	if err != nil {
 		return err
@@ -201,14 +204,7 @@ func SetMediaCache(delivery DeliveredMedia, postInfo PostInfo) error {
 		return fmt.Errorf("couldn't marshal JSON: %v", err)
 	}
 
-	if err := cache.SetCache("media-cache:"+postInfo.ID, jsonValue, 48*time.Hour); err != nil {
-		if !strings.Contains(err.Error(), "connect: connection refused") {
-			return err
-		}
-		return nil
-	}
-
-	return nil
+	return cache.SetCacheBytes(postInfo.mediaCacheKey, jsonValue, 48*time.Hour)
 }
 
 var trailingOpenLinkRegex = regexp.MustCompile(`(?s)\s*<a\s+href=['"][^'"]+['"]>\s*🔗\s*[^<]*</a>\s*$`)
@@ -221,44 +217,55 @@ func sanitizeCaptionForCache(caption string) string {
 	return strings.TrimSpace(trailingOpenLinkRegex.ReplaceAllString(caption, ""))
 }
 
-func GetMediaCache(postID string) (PostInfo, error) {
-	cached, found, err := cache.Lookup("media-cache:" + postID)
-	if err != nil {
-		return PostInfo{}, err
+func GetMediaCache(key MediaCacheKey) (PostInfo, bool, error) {
+	storageKey := key.storageKey()
+	if storageKey == "" {
+		return PostInfo{}, false, nil
 	}
-	if !found {
-		return PostInfo{}, errMediaCacheMiss
+	cached, found, err := cache.LookupWithLegacy(storageKey, key.legacyStorageKey())
+	if err != nil || !found {
+		return PostInfo{}, false, err
 	}
-	return decodeMediaCache(postID, cached)
+	post, err := decodeMediaCache(key.postID, cached)
+	return post, err == nil, err
 }
 
 func decodeMediaCache(postID, cached string) (PostInfo, error) {
 	var medias Medias
 	if err := json.Unmarshal([]byte(cached), &medias); err != nil {
-		return PostInfo{}, fmt.Errorf("couldn't unmarshal medias JSON: %v", err)
+		return PostInfo{}, fmt.Errorf("couldn't unmarshal medias JSON: %w", err)
+	}
+	hasArticle := medias.Article != ""
+	if hasArticle != (len(medias.ArticleMedias) > 0) || (hasArticle && strings.TrimSpace(medias.Article) == "") {
+		return PostInfo{}, errors.New("inconsistent cached article")
+	}
+	if len(medias.Medias) == 0 && !hasArticle {
+		return PostInfo{}, errors.New("cached album has no media")
 	}
 
 	inputMedias := make([]gotgbot.InputMedia, 0, len(medias.Medias))
-	for _, raw := range medias.Medias {
-		if media := decodeCachedMedia(raw, medias.InvertMedia, true); media != nil {
-			inputMedias = append(inputMedias, media)
+	for i, raw := range medias.Medias {
+		media := decodeCachedMedia(raw, medias.InvertMedia, true)
+		if media == nil {
+			return PostInfo{}, fmt.Errorf("invalid cached album media at index %d", i)
 		}
+		inputMedias = append(inputMedias, media)
 	}
 
 	var articleContent *ArticleContent
-	if medias.Article != "" && len(medias.ArticleMedias) > 0 {
+	if hasArticle {
 		articleMedia := make([]gotgbot.InputRichMessageMedia, 0, len(medias.ArticleMedias))
 		for i, raw := range medias.ArticleMedias {
-			if media := decodeCachedMedia(raw, false, false); media != nil {
-				articleMedia = append(articleMedia, gotgbot.InputRichMessageMedia{
-					Id:    strconv.Itoa(i + 1),
-					Media: media,
-				})
+			media := decodeCachedMedia(raw, false, false)
+			if media == nil {
+				return PostInfo{}, fmt.Errorf("invalid cached article media at index %d", i)
 			}
+			articleMedia = append(articleMedia, gotgbot.InputRichMessageMedia{
+				Id:    strconv.Itoa(i + 1),
+				Media: media,
+			})
 		}
-		if len(articleMedia) > 0 {
-			articleContent = &ArticleContent{HTML: medias.Article, Media: articleMedia}
-		}
+		articleContent = &ArticleContent{HTML: medias.Article, Media: articleMedia}
 	}
 
 	return PostInfo{
@@ -269,6 +276,8 @@ func decodeMediaCache(postID, cached string) (PostInfo, error) {
 		Article:     articleContent,
 	}, nil
 }
+
+var cachedMediaID = regexp.MustCompile(`^[A-Za-z0-9_-]+={0,2}$`)
 
 func decodeCachedMedia(raw string, invertMedia, streaming bool) gotgbot.InputMedia {
 	var kind string
@@ -288,6 +297,9 @@ func decodeCachedMedia(raw string, invertMedia, streaming bool) gotgbot.InputMed
 		default:
 			return nil
 		}
+	}
+	if !cachedMediaID.MatchString(raw) {
+		return nil
 	}
 	if kind == gotgbot.InputMediaTypePhoto {
 		return &gotgbot.InputMediaPhoto{
@@ -352,10 +364,6 @@ func GetYoutubeCache(youtubeID string, format string) (string, string, error) {
 	var youtube YouTube
 	if err := json.Unmarshal([]byte(cached), &youtube); err != nil {
 		return "", "", fmt.Errorf("couldn't unmarshal youtube JSON: %v", err)
-	}
-
-	if err := cache.SetCache("youtube-cache:"+youtubeID, cached, 168*time.Hour); err != nil {
-		return "", "", fmt.Errorf("couldn't reset cache expiration: %v", err)
 	}
 
 	switch format {

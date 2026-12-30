@@ -40,7 +40,8 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return downloader.PostInfo{}
 	}
 
-	if postInfo, err := downloader.GetMediaCache(handler.postID); err == nil {
+	key := downloader.NewMediaCacheKey(downloader.CacheXiaohongshu, handler.postID)
+	if postInfo, found, err := downloader.GetMediaCache(key); err == nil && found {
 		return postInfo
 	}
 
@@ -54,21 +55,21 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	switch noteData.Type {
 	case "video":
 		medias, cleanup := handler.handleVideo(noteData)
-		return downloader.PostInfo{
+		return key.Bind(downloader.PostInfo{
 			ID:      handler.postID,
 			Medias:  medias,
 			Caption: getCaption(noteData),
 			Cleanup: cleanup,
-		}
+		})
 	case "normal":
 		medias, cleanup, incomplete := handler.handleImages(noteData)
-		return downloader.PostInfo{
+		return key.Bind(downloader.PostInfo{
 			ID:         handler.postID,
 			Medias:     medias,
 			Caption:    getCaption(noteData),
 			Cleanup:    cleanup,
 			Incomplete: incomplete,
-		}
+		})
 	default:
 		return downloader.PostInfo{}
 	}
