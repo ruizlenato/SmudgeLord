@@ -138,11 +138,15 @@ type tikwmResponse struct {
 }
 
 type tikwmData struct {
-	ID     string       `json:"id"`
-	Title  string       `json:"title"`
-	Play   string       `json:"play"`
-	WmPlay string       `json:"wmplay"`
-	Author *tikwmAuthor `json:"author,omitempty"`
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Play        string       `json:"play"`
+	HDPlay      string       `json:"hdplay"`
+	WmPlay      string       `json:"wmplay"`
+	Cover       string       `json:"cover"`
+	OriginCover string       `json:"origin_cover"`
+	Duration    int          `json:"duration"`
+	Author      *tikwmAuthor `json:"author,omitempty"`
 }
 
 type tikwmAuthor struct {

@@ -42,14 +42,37 @@ var (
 	tikwmAPIURL = "https://tikwm.com/api/"
 
 	tikwmHTTPClient  = &http.Client{Timeout: 30 * time.Second}
-	refererTransport = &http.Transport{MaxConnsPerHost: 10}
+	refererTransport = newRefererTransport()
 )
+
+func newRefererTransport() *http.Transport {
+	transport := httpclient.NewTransport()
+	transport.MaxConnsPerHost = 10
+	return transport
+}
+
+func appendUniqueURLs(dst []string, candidates ...string) []string {
+	for _, candidate := range candidates {
+		if candidate != "" && !slices.Contains(dst, candidate) {
+			dst = append(dst, candidate)
+		}
+	}
+	return dst
+}
 
 func (h *Handler) fetchTikTokDataTikWM() TikTokData {
 	form := url.Values{}
 	form.Set("url", fmt.Sprintf("https://www.tiktok.com/@_/video/%s", h.postID))
+	form.Set("hd", "1")
 
-	resp, err := tikwmHTTPClient.PostForm(tikwmAPIURL, form)
+	req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), http.MethodPost, tikwmAPIURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		slog.Debug("TikTok: TikWM request build failed", "Post", h.postID, "Error", err)
+		return nil
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := tikwmHTTPClient.Do(req)
 	if err != nil {
 		slog.Debug("TikTok: TikWM request failed", "Post", h.postID, "Error", err)
 		return nil
@@ -73,7 +96,7 @@ func (h *Handler) fetchTikTokDataTikWM() TikTokData {
 		return nil
 	}
 
-	if tikwmResp.Data.Play == "" {
+	if tikwmResp.Data.HDPlay == "" && tikwmResp.Data.Play == "" && tikwmResp.Data.WmPlay == "" {
 		slog.Debug("TikTok: TikWM empty play URL", "Post", h.postID)
 		return nil
 	}
@@ -105,8 +128,12 @@ func (h *Handler) convertTikWMData(data *tikwmData) TikTokData {
 				},
 				Video: Video{
 					PlayAddr: PlayAddr{
-						URLList: []string{data.Play},
+						URLList: appendUniqueURLs(nil, data.HDPlay, data.Play, data.WmPlay),
 					},
+					Cover: Cover{
+						URLList: appendUniqueURLs(nil, data.Cover, data.OriginCover),
+					},
+					Duration: data.Duration,
 				},
 			},
 		},
@@ -156,11 +183,26 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		var cleanup func()
 		var downloadErr error
 
-		if slices.Contains([]int{2, 68, 150}, tikTokData.AwemeList[0].AwemeType) {
+		isImages := slices.Contains([]int{2, 68, 150}, tikTokData.AwemeList[0].AwemeType)
+		if isImages {
 			collection := handler.handleImages(tikTokData)
 			postInfo.Medias, cleanup, downloadErr = collection.Medias, collection.Cleanup, collection.FailureError()
 		} else {
 			postInfo.Medias, cleanup, downloadErr = handler.handleVideo(tikTokData)
+			if len(postInfo.Medias) == 0 && downloadErr != nil && handler.webData == nil {
+				slog.Info("TikTok: Video URLs failed, trying web scrape fallback", "Post", handler.postID, "Error", downloadErr.Error())
+				if cleanup != nil {
+					cleanup()
+					cleanup = nil
+				}
+				handler.scrapeWebData()
+				if handler.webData != nil && len(handler.webData.AwemeList) > 0 {
+					postInfo.Medias, cleanup, downloadErr = handler.handleVideo(handler.webData)
+				}
+			}
+			if len(postInfo.Medias) == 0 && downloadErr != nil {
+				slog.Error("TikTok: All video URLs failed", "Post", handler.postID, "Error", downloadErr.Error())
+			}
 		}
 		if len(postInfo.Medias) == 0 && downloadErr != nil {
 			post := downloader.NewErrorPostInfo(handler.postID, downloadErr)
@@ -924,7 +966,6 @@ func (h *Handler) handleVideo(tikTokData TikTokData) ([]gotgbot.InputMedia, func
 	}
 
 	if err != nil {
-		slog.Error("TikTok: All video URLs failed", "Post", h.postID)
 		return nil, fileCleanup, err
 	}
 
@@ -1016,7 +1057,6 @@ func (h *Handler) fetchStreamWithReferer(url, referer string) (io.ReadCloser, fu
 
 	client := &http.Client{
 		Transport: refererTransport,
-		Timeout:   30 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 0 && h.cookies != "" {
 				req.Header.Set("Cookie", h.cookies)
