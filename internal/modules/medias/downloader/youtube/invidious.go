@@ -38,7 +38,7 @@ const (
 	invidiousRetryDelay        = 2 * time.Second
 )
 
-var errInvidiousRangeUnsupported = errors.New("Invidious stream does not support range requests")
+var errInvidiousRangeUnsupported = errors.New("stream from Invidious does not support range requests")
 
 type invidiousStatusError struct {
 	status int
@@ -233,7 +233,7 @@ func buildInvidiousVideo(videoID string, payload invidiousPayload) (*youtubedl.V
 	}
 
 	if !hasInvidiousPlayableFormats(formats) {
-		return nil, errors.New("Invidious response has no playable formats")
+		return nil, errors.New("no playable formats in Invidious response")
 	}
 
 	video.Thumbnails = invidiousThumbnails(videoID, payload.VideoThumbnails)
