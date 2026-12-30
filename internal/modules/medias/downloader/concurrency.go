@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -37,45 +38,39 @@ func downloadAllMediaWithLimits[T any](ctx context.Context, items []T, perPostLi
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if len(items) == 0 {
-		return make([]MediaResult, 0)
-	}
-	if perPostLimit <= 0 {
-		perPostLimit = 1
-	}
-
-	perPostSem := make(chan struct{}, min(perPostLimit, len(items)))
 	ordered := make([]MediaResult, len(items))
-	var wg sync.WaitGroup
-
-	for i, item := range items {
-		select {
-		case perPostSem <- struct{}{}:
-		case <-ctx.Done():
-			for j := i; j < len(items); j++ {
-				ordered[j] = MediaResult{Index: j, Err: ctx.Err()}
+	run := func(index int) {
+		result := &ordered[index]
+		result.Index = index
+		if globalSem != nil {
+			select {
+			case globalSem <- struct{}{}:
+				defer func() { <-globalSem }()
+			case <-ctx.Done():
+				result.Err = ctx.Err()
+				return
 			}
-			wg.Wait()
-			return ordered
 		}
-		wg.Add(1)
-		go func(index int, it T) {
-			defer wg.Done()
-			defer func() { <-perPostSem }()
-			if globalSem != nil {
-				select {
-				case globalSem <- struct{}{}:
-					defer func() { <-globalSem }()
-				case <-ctx.Done():
-					ordered[index] = MediaResult{Index: index, Err: ctx.Err()}
+		if err := ctx.Err(); err != nil {
+			result.Err = err
+			return
+		}
+		result.Media, result.Cleanup, result.Err = download(index, items[index])
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	workers := min(max(1, perPostLimit), len(items))
+	for range workers {
+		wg.Go(func() {
+			for {
+				index := int(next.Add(1) - 1)
+				if index >= len(items) {
 					return
 				}
+				run(index)
 			}
-			media, cleanup, err := download(index, it)
-			ordered[index] = MediaResult{Index: index, Media: media, Cleanup: cleanup, Err: err}
-		}(i, item)
+		})
 	}
-
 	wg.Wait()
 	return ordered
 }
