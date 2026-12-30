@@ -212,7 +212,7 @@ func (h *Handler) tryBuildReplyArticle(mainData *TwitterAPIData, mainMedias []go
 		quoteMediaPromoted bool
 	)
 
-	if quoted := tweet.QuotedStatusResult; quoted != nil && quoted.Result.Legacy != nil && quoted.Result.Core.UserResults.Result.Legacy != nil {
+	if quoted := tweet.QuotedStatusResult; quoted != nil && quoted.Legacy != nil && quoted.Core.UserResults.Result.Legacy != nil {
 		parentResult = quoted.Result
 		if len(tweet.Legacy.ExtendedEntities.Media) > 0 {
 			quotedHandler := &Handler{username: parentResult.Core.UserResults.Result.Legacy.ScreenName, postID: parentResult.RestID}
@@ -404,7 +404,9 @@ func (h *Handler) getGuestToken() string {
 		return ""
 	}
 
-	cache.SetCache("twitter_guest_token", res.GuestToken, 3*time.Hour)
+	if err := cache.SetCache("twitter_guest_token", res.GuestToken, 3*time.Hour); err != nil {
+		slog.Warn("Failed to cache guest token", "Error", err.Error())
+	}
 	return res.GuestToken
 }
 

@@ -88,7 +88,7 @@ func setDefaultPack(userID int64, packID int64) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.Exec("UPDATE sticker_packs SET is_default = 0 WHERE user_id = ?", userID)
 	if err != nil {

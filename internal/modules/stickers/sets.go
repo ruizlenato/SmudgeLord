@@ -93,7 +93,7 @@ func stickerSetCandidates(b *gotgbot.Bot, userID int64) ([]string, error) {
 }
 
 func stickerSetCandidatesContext(ctx context.Context, b *gotgbot.Bot, userID int64) ([]string, error) {
-	username := b.User.Username
+	username := b.Username
 	if username == "" {
 		info, err := b.GetMeWithContext(ctx, nil)
 		if err != nil {

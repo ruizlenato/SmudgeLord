@@ -44,7 +44,7 @@ func muxMediaFile(ctx context.Context, timeout time.Duration, pattern string, es
 	}
 	tempOutputName := tempOutput.Name()
 	if err := tempOutput.Close(); err != nil {
-		os.Remove(tempOutputName)
+		_ = os.Remove(tempOutputName)
 		return nil, nil, err
 	}
 
@@ -53,7 +53,7 @@ func muxMediaFile(ctx context.Context, timeout time.Duration, pattern string, es
 
 	if err != nil {
 		info, statErr := os.Stat(tempOutputName)
-		os.Remove(tempOutputName)
+		_ = os.Remove(tempOutputName)
 		if ctx.Err() == nil && statErr == nil {
 			if sizeErr := checkMediaSize(info.Size(), limit); sizeErr != nil {
 				return nil, nil, sizeErr
@@ -67,7 +67,7 @@ func muxMediaFile(ctx context.Context, timeout time.Duration, pattern string, es
 
 	outFile, err := os.Open(tempOutputName)
 	if err != nil {
-		os.Remove(tempOutputName)
+		_ = os.Remove(tempOutputName)
 		return nil, nil, err
 	}
 

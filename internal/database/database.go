@@ -120,7 +120,7 @@ func Open(databaseFile string) error {
 	db.SetMaxOpenConns(1)
 
 	if err = db.Ping(); err != nil {
-		db.Close()
+		_ = db.Close()
 		return err
 	}
 

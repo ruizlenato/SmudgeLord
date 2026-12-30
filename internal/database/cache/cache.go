@@ -49,7 +49,7 @@ func mutateCache(key string, write func(context.Context, *redis.Client) error, f
 	return storeFallback(key, fallback(startedAt))
 }
 
-var ErrRedisUnavailable = errors.New("Redis cache unavailable")
+var ErrRedisUnavailable = errors.New("cache backend unavailable")
 
 func Lookup(key string) (string, bool, error) {
 	return LookupWithLegacy(key, "")

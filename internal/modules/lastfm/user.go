@@ -27,10 +27,10 @@ func setUserHandler(manager *conversation.Manager, b *gotgbot.Bot, ctx *ext.Cont
 			ParseMode:       gotgbot.ParseModeHTML,
 			ReplyParameters: &gotgbot.ReplyParameters{MessageId: ctx.EffectiveMessage.MessageId},
 		}
-		if b.User.Username != "" {
+		if b.Username != "" {
 			opts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{
 				Text: i18n("lastfm-private-start-button"),
-				Url:  fmt.Sprintf("https://t.me/%s?start=setuser", b.User.Username),
+				Url:  fmt.Sprintf("https://t.me/%s?start=setuser", b.Username),
 			}}}}
 		}
 		_, _ = b.SendMessage(ctx.EffectiveMessage.Chat.Id, i18n("lastfm-private-only"), opts)

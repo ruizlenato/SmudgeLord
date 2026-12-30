@@ -428,7 +428,7 @@ func sendDatabaseBackup(b *gotgbot.Bot, logChatID int64) error {
 	if err != nil {
 		return fmt.Errorf("open backup file: %w", err)
 	}
-	defer backupFile.Close()
+	defer func() { _ = backupFile.Close() }()
 
 	_, err = b.SendDocument(logChatID, gotgbot.InputFileByReader(filepath.Base(backupPath), backupFile), &gotgbot.SendDocumentOpts{
 		Caption:   "<b>DATABASE BACKUP</b>",

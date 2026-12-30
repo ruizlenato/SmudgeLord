@@ -77,9 +77,9 @@ func sendPrivateStartRequiredMessage(b *gotgbot.Bot, target telegram.EphemeralTa
 	if replyTo > 0 {
 		opts.ReplyParameters = &gotgbot.ReplyParameters{MessageId: replyTo}
 	}
-	if b.User.Username != "" {
+	if b.Username != "" {
 		opts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{
-			Text: i18n("sticker-private-start-button"), Url: fmt.Sprintf("https://t.me/%s?start=stickers", b.User.Username),
+			Text: i18n("sticker-private-start-button"), Url: fmt.Sprintf("https://t.me/%s?start=stickers", b.Username),
 		}}}}
 	}
 	_ = telegram.SendEphemeralText(context.Background(), b, target, telegram.PrivateOnly, i18n("sticker-private-start-required"), opts)

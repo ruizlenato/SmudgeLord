@@ -156,7 +156,7 @@ func spoolM3U8(ctx context.Context, raw []byte, m3u8URL *url.URL, client *http.C
 	defer func() {
 		for _, fileName := range segmentFiles {
 			if fileName != "" {
-				os.Remove(fileName)
+				_ = os.Remove(fileName)
 			}
 		}
 	}()
@@ -409,8 +409,10 @@ func mergeSegments(ctx context.Context, segmentFiles []string, totalSize, limit 
 	if err != nil {
 		return nil, nil, err
 	}
-	defer os.Remove(listFile.Name())
-	defer listFile.Close()
+	defer func() {
+		_ = listFile.Close()
+		_ = os.Remove(listFile.Name())
+	}()
 
 	for _, segmentFile := range segmentFiles {
 		if _, err := fmt.Fprintf(listFile, "file '%s'\n", strings.ReplaceAll(segmentFile, "'", `'\''`)); err != nil {

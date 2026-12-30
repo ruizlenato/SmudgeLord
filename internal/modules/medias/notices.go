@@ -94,7 +94,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 					"required": referral.RequiredReferrals,
 				}), "primary", "callback_data", "data", "_refpnl"))
 			}
-			html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("donation-button"), "success", "url", "url", fmt.Sprintf("https://t.me/%s?start=donate", b.User.Username)))
+			html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("donation-button"), "success", "url", "url", fmt.Sprintf("https://t.me/%s?start=donate", b.Username)))
 			bigSectionShown = true
 		}
 
@@ -108,7 +108,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 		}
 
 		if !bigSectionShown {
-			html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("donation-button"), "success", "url", "url", fmt.Sprintf("https://t.me/%s?start=donate", b.User.Username)))
+			html += "\n" + telegram.RichMessageButtonRow(telegram.RichMessageButton(i18n("donation-button"), "success", "url", "url", fmt.Sprintf("https://t.me/%s?start=donate", b.Username)))
 		}
 
 		if err := telegram.SendEphemeralRich(context.Background(), b, target, telegram.PrivateOnly, gotgbot.InputRichMessage{Html: html}, &gotgbot.SendRichMessageOpts{

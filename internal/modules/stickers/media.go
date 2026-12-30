@@ -39,7 +39,7 @@ func prepareStickerUploadContext(ctx context.Context, b *gotgbot.Bot, userID int
 	if file == nil || file.FilePath == "" {
 		return "", errors.New("source file path is missing")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, b.BotClient.FileURL(b.Token, file.FilePath, nil), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, b.FileURL(b.Token, file.FilePath, nil), nil)
 	if err != nil {
 		return "", fmt.Errorf("build source file request: %w", err)
 	}
@@ -158,7 +158,7 @@ func getStickerHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 		sendKangErrorMessage(b, target, msg.MessageId, localization.Get(ctx), "Couldn't get file", err)
 		return nil
 	}
-	resp, err := stickerHTTPClient.Get(b.BotClient.FileURL(b.Token, file.FilePath, nil))
+	resp, err := stickerHTTPClient.Get(b.FileURL(b.Token, file.FilePath, nil))
 	if err != nil {
 		sendKangErrorMessage(b, target, msg.MessageId, localization.Get(ctx), "Couldn't download file", err)
 		return nil
@@ -258,13 +258,16 @@ func convertVideo(ctx context.Context, input []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(inputFile.Name())
-	defer inputFile.Close()
+	defer func() { _ = os.Remove(inputFile.Name()) }()
 	if _, err := inputFile.Write(input); err != nil {
+		_ = inputFile.Close()
+		return nil, err
+	}
+	if err := inputFile.Close(); err != nil {
 		return nil, err
 	}
 	tempOutput := inputFile.Name() + ".tmp.webm"
-	defer os.Remove(tempOutput)
+	defer func() { _ = os.Remove(tempOutput) }()
 
 	profiles := []struct {
 		fps     string
@@ -311,7 +314,7 @@ func convertVideo(ctx context.Context, input []byte) ([]byte, error) {
 			return nil, err
 		}
 		lastOutput, err = io.ReadAll(outFile)
-		outFile.Close()
+		_ = outFile.Close()
 		if err != nil {
 			return nil, err
 		}

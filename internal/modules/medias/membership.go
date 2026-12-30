@@ -68,7 +68,7 @@ func chatMembershipVerified(chatID int64) bool {
 }
 
 func canPostInChat(b *gotgbot.Bot, chat *gotgbot.Chat) bool {
-	if b == nil || b.User.Id == 0 || chat == nil || !telegram.IsGroupLikeChat(chat.Type) {
+	if b == nil || b.Id == 0 || chat == nil || !telegram.IsGroupLikeChat(chat.Type) {
 		return true
 	}
 	if isChatUnavailable(chat.Id) {
@@ -78,7 +78,7 @@ func canPostInChat(b *gotgbot.Bot, chat *gotgbot.Chat) bool {
 		return true
 	}
 
-	member, err := b.GetChatMember(chat.Id, b.User.Id, nil)
+	member, err := b.GetChatMember(chat.Id, b.Id, nil)
 	if err != nil {
 		if isChatUnavailableError(err) {
 			blockChat(chat.Id, err.Error())
@@ -129,10 +129,10 @@ func clearChatBlock(chatID int64) {
 
 func myChatMemberHandler(b *gotgbot.Bot, ctx *ext.Context) error {
 	update := ctx.MyChatMember
-	if update == nil || b.User.Id == 0 {
+	if update == nil || b.Id == 0 {
 		return nil
 	}
-	if update.NewChatMember.GetUser().Id != b.User.Id {
+	if update.NewChatMember.GetUser().Id != b.Id {
 		return nil
 	}
 

@@ -106,7 +106,7 @@ func (r *redisBackend) connect() (*redis.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	var used atomic.Bool
 	opts.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if used.CompareAndSwap(false, true) {
@@ -121,8 +121,8 @@ func (r *redisBackend) connect() (*redis.Client, error) {
 		err = ctx.Err()
 	}
 	if err != nil {
-		client.Close()
-		conn.Close()
+		_ = client.Close()
+		_ = conn.Close()
 		return nil, err
 	}
 	return client, nil
@@ -164,7 +164,7 @@ func (r *redisBackend) run(initial chan<- error) {
 		case <-r.ctx.Done():
 			return
 		case <-r.failed:
-			client.Close()
+			_ = client.Close()
 			client = nil
 			schedule()
 			slog.Warn("Redis unavailable, using in-memory cache")

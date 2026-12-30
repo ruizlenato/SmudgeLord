@@ -45,10 +45,10 @@ func SendPrivateStartHint(ctx context.Context, b *gotgbot.Bot, target EphemeralT
 		return
 	}
 	opts := &gotgbot.SendMessageOpts{}
-	if b.User.Username != "" {
+	if b.Username != "" {
 		opts.ReplyMarkup = gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{
 			Text: i18n("start-button"),
-			Url:  "https://t.me/" + b.User.Username,
+			Url:  "https://t.me/" + b.Username,
 		}}}}
 	}
 	_, _ = b.SendMessageWithContext(ctx, target.Chat.Id, i18n("private-start-retry"), opts)

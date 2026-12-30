@@ -55,7 +55,7 @@ func MediasInline(b *gotgbot.Bot, ctx *ext.Context) error {
 	}
 	i18n := localization.Get(ctx)
 	inlineResult := ctx.ChosenInlineResult
-	postInfo := processMedia(inlineResult.Query, downloader.Options{BotPremium: b.User.IsPremium})
+	postInfo := processMedia(inlineResult.Query, downloader.Options{BotPremium: b.IsPremium})
 	defer func() {
 		if postInfo.Cleanup != nil {
 			postInfo.Cleanup()

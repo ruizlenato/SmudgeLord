@@ -460,7 +460,7 @@ func resolveRedirectURL(targetURL string) string {
 		return ""
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.Request != nil && resp.Request.URL != nil {
 		return resp.Request.URL.String()
 	}

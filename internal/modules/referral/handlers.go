@@ -190,7 +190,7 @@ func sendPanel(b *gotgbot.Bot, target telegram.EphemeralTarget, i18n func(string
 		return telegram.ErrMissingEphemeralRecipient
 	}
 	count := countReferrals(userID)
-	link := Link(b.User.Username, userID)
+	link := Link(b.Username, userID)
 
 	body := telegram.RichHTML(i18n("referral-message"))
 	body += "\n<hr/>\n" + telegram.RichHTML(i18n("referral-invites", map[string]any{

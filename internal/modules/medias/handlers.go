@@ -125,7 +125,7 @@ func downloadAndSend(b *gotgbot.Bot, ctx *ext.Context, url string, i18n func(str
 		return DeliveryResult{Err: errMissingDeliveryMessage}
 	}
 	postInfo, flight, release, err := acquireSharedDelivery(lifecycle.ShutdownContext(), url, func() downloader.PostInfo {
-		return processMedia(url, downloader.Options{BotPremium: b.User.IsPremium})
+		return processMedia(url, downloader.Options{BotPremium: b.IsPremium})
 	})
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {

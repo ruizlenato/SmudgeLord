@@ -537,7 +537,6 @@ func tryInvidiousStreamURLs(streamURLs []string, contentLength int64) (*os.File,
 		if isTerminalInvidiousStreamError(err) {
 			return nil, nil, err
 		}
-		lastErr = err
 
 		file, cleanup, err = downloader.FetchStreamWithClient(streamURL, invidiousStreamClient, nil)
 		if err == nil {

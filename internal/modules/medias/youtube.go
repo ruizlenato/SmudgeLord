@@ -276,7 +276,7 @@ func variantDownloadCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	postURL := fmt.Sprintf("https://x.com/i/web/status/%s", data[1])
 	cfg := mediaConfig(chat)
 	postInfo := processMedia(postURL, downloader.Options{
-		BotPremium:       b.User.IsPremium,
+		BotPremium:       b.IsPremium,
 		ForceSmallVideos: !big,
 		ForceBigVideos:   big,
 	})

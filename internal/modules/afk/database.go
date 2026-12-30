@@ -100,6 +100,10 @@ func ensureAFKCacheLoaded() bool {
 			byUsername[lowerUser] = id
 		}
 	}
+	if err := rows.Err(); err != nil {
+		slog.Error("Couldn't load AFK cache", "Error", err.Error())
+		return false
+	}
 
 	afkByID = byID
 	afkByUsername = byUsername
