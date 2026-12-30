@@ -61,6 +61,7 @@ func isTransientNetworkError(err error) bool {
 func openLinkKeyboard(text, url string) gotgbot.InlineKeyboardMarkup {
 	return gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{{{Text: text, Url: url}}}}
 }
+
 func sendSingleMedia(
 	b *gotgbot.Bot,
 	ctx *ext.Context,

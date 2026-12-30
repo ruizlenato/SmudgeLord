@@ -19,9 +19,11 @@ const (
 	captionTagSpace  = " \t\n\r\v"
 )
 
-var captionLexeme = regexp.MustCompile(`<(/?)([a-zA-Z][a-zA-Z0-9-]*)([` + captionTagSpace + `\f]+(?:"[^"]*"|'[^']*'|[^"'<>])*)?>|` + captionReference)
-var captionEntity = regexp.MustCompile(captionReference)
-var captionAttribute = regexp.MustCompile(`^[` + captionTagSpace + `]+([^` + captionTagSpace + `\f=<>/"'\x00]+)(?:[` + captionTagSpace + `]*=[` + captionTagSpace + `]*(?:"([^"\x00]*)"|'([^'\x00]*)'|([a-zA-Z0-9.-]*)))?`)
+var (
+	captionLexeme    = regexp.MustCompile(`<(/?)([a-zA-Z][a-zA-Z0-9-]*)([` + captionTagSpace + `\f]+(?:"[^"]*"|'[^']*'|[^"'<>])*)?>|` + captionReference)
+	captionEntity    = regexp.MustCompile(captionReference)
+	captionAttribute = regexp.MustCompile(`^[` + captionTagSpace + `]+([^` + captionTagSpace + `\f=<>/"'\x00]+)(?:[` + captionTagSpace + `]*=[` + captionTagSpace + `]*(?:"([^"\x00]*)"|'([^'\x00]*)'|([a-zA-Z0-9.-]*)))?`)
+)
 
 type captionToken struct {
 	markup  string

@@ -271,7 +271,7 @@ func drawTileLabel(dst *image.RGBA, item lastfmapi.TopCollageItem, tileSize int)
 	if playsFace != nil {
 		d := &font.Drawer{Dst: dst, Src: image.NewUniform(color.RGBA{255, 255, 255, 255}), Face: playsFace}
 		w := d.MeasureString(plays)
-		x := tileSize - textPaddingX - (w.Ceil())
+		x := tileSize - textPaddingX - w.Ceil()
 		drawTextShadow(dst, plays, x, tileSize-14, playsFace)
 	}
 }

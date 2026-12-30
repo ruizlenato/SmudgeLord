@@ -13,8 +13,10 @@ import (
 	"github.com/PaulSonOfLars/gotgbot/v2"
 )
 
-const SupportGroupHandle = "@SmudgeLordGroup"
-const SupportGroupURL = "https://t.me/SmudgeLordGroup"
+const (
+	SupportGroupHandle = "@SmudgeLordGroup"
+	SupportGroupURL    = "https://t.me/SmudgeLordGroup"
+)
 
 func NewUserErrorID(userID int64) string {
 	buf := make([]byte, 4)

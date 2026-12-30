@@ -95,7 +95,6 @@ func weatherSearchResult(geocode, language string, i18n func(string, ...map[stri
 			"format":   "json",
 		},
 	})
-
 	if err != nil {
 		return weatherResultData, err
 	}

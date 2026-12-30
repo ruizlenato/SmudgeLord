@@ -116,7 +116,6 @@ func (lfm *LastFM) PlayCount(recentTracks *recentTracks, method string) int {
 			"format":  "json",
 		},
 	})
-
 	if err != nil {
 		slog.Error("Couldn't request get info",
 			"Error", err.Error())

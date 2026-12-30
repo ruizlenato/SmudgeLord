@@ -694,8 +694,10 @@ func (h *Handler) getAPIData() *Data {
 			response.Body.Close()
 		}
 		response, err = httpclient.Request(fmt.Sprintf("https://api.reddit.com/api/info/?id=t3_%s", h.postID),
-			httpclient.RequestParams{Method: "GET",
-				Headers: downloader.GenericHeaders})
+			httpclient.RequestParams{
+				Method:  "GET",
+				Headers: downloader.GenericHeaders,
+			})
 		if err != nil || response.Body == nil {
 			return nil
 		}

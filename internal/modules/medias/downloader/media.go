@@ -50,7 +50,6 @@ func muxMediaFile(ctx context.Context, timeout time.Duration, pattern string, es
 
 	args = append(args, "-fs", strconv.FormatInt(limit+1, 10), "-y", tempOutputName)
 	res, err := ffmpeg.Run(ctx, timeout, nil, args...)
-
 	if err != nil {
 		info, statErr := os.Stat(tempOutputName)
 		_ = os.Remove(tempOutputName)

@@ -47,7 +47,6 @@ func (lfm *LastFM) GetUser(ctx context.Context, username string) error {
 			"format":  "json",
 		},
 	})
-
 	if err != nil {
 		return fmt.Errorf("error requesting user info: %w", sanitizeLastFMError(err, apiKey))
 	}

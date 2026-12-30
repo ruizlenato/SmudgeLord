@@ -387,7 +387,6 @@ func (h *Handler) getGuestToken() string {
 		Headers:   defaultHeaders,
 		Redirects: 3,
 	})
-
 	if err != nil {
 		slog.Error("Failed to get guest token",
 			"Post Info", []string{h.username, h.postID},
@@ -738,7 +737,8 @@ func escapeText(text string) string {
 func replaceExpandedURLs(text string, urls []struct {
 	URL         string `json:"url"`
 	ExpandedURL string `json:"expanded_url"`
-}) string {
+},
+) string {
 	if len(urls) == 0 || text == "" {
 		return text
 	}

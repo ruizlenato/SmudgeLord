@@ -14,11 +14,15 @@ import (
 
 var DisableableCommands []string
 
-var disableableCommandsMu sync.Mutex
-var disableableCommandsSet = map[string]struct{}{}
+var (
+	disableableCommandsMu  sync.Mutex
+	disableableCommandsSet = map[string]struct{}{}
+)
 
-var disabledCmdsCache = map[int64]map[string]struct{}{}
-var disabledCmdsCacheMu sync.RWMutex
+var (
+	disabledCmdsCache   = map[int64]map[string]struct{}{}
+	disabledCmdsCacheMu sync.RWMutex
+)
 
 func CheckDisabledCommand(command string, chatID int64) bool {
 	command = NormalizeCommand(command)

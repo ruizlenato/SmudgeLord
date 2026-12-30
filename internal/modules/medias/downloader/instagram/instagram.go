@@ -73,7 +73,6 @@ func (h *Handler) setPostID(url string) bool {
 			Method:    "GET",
 			Redirects: 4,
 		})
-
 		if err != nil {
 			return false
 		}
@@ -93,7 +92,6 @@ func (h *Handler) setPostID(url string) bool {
 		Method:    "GET",
 		Redirects: 2,
 	})
-
 	if err != nil {
 		return false
 	}
