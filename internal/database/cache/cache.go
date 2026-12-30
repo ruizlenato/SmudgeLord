@@ -9,42 +9,41 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func setCacheValue(key string, value any, expiration time.Duration, opName string) error {
+func setCacheValue(key string, value any, expiration time.Duration) error {
 	fallbackTTL := expiration
 	if fallbackTTL <= 0 {
 		fallbackTTL = time.Minute
 	}
-	return mutateCache(key, opName, func(ctx context.Context, client *redis.Client) error {
+	return mutateCache(key, func(ctx context.Context, client *redis.Client) error {
 		return client.Set(ctx, key, value, expiration).Err()
 	}, func(startedAt time.Time) fallbackEntry {
 		return fallbackEntry{value: valueAsString(value), expiresAt: startedAt.Add(fallbackTTL)}
 	})
 }
 
-func mutateCache(key, opName string, write func(context.Context, *redis.Client) error, fallback func(time.Time) fallbackEntry) error {
+func mutateCache(key string, write func(context.Context, *redis.Client) error, fallback func(time.Time) fallbackEntry) error {
 	lock := cacheKeyLock(key)
 	lock.Lock()
 	defer lock.Unlock()
 
 	startedAt := time.Now()
-	client := ensureRedisClient()
+	r := backend.Load()
+	client := r.client()
 	if client != nil {
-		ctx, cancel := redisContext()
+		ctx, cancel := context.WithTimeout(r.ctx, redisOpTimeout)
 		err := write(ctx, client)
 		cancel()
 		if err == nil {
 			clearFallback(key)
-			markRedisHealthy()
 			return nil
 		}
-		markRedisUnhealthy()
+		markRedisUnhealthy(client)
 		if fallbackErr := storeFallback(key, fallback(startedAt)); fallbackErr != nil {
 			return errors.Join(err, fallbackErr)
 		}
 		return err
 	}
 
-	logCacheUnhealthy("cache client is not healthy, using in-memory fallback for " + opName)
 	return storeFallback(key, fallback(startedAt))
 }
 
@@ -53,35 +52,32 @@ func getCacheValue(key string) (string, bool, error) {
 	lock.Lock()
 	defer lock.Unlock()
 
-	client := ensureRedisClient()
 	if entry, ok := loadFallback(key); ok {
-		if client != nil {
-			reconcileFallback(client, key, entry)
-		}
 		if entry.hasValue() {
 			return entry.value, true, nil
 		}
 		return "", false, nil
 	}
 
+	r := backend.Load()
+	client := r.client()
 	if client == nil {
-		logCacheUnhealthy("cache client is not healthy, using in-memory fallback")
 		return "", false, nil
 	}
 
-	ctx, cancel := redisContext()
+	ctx, cancel := context.WithTimeout(r.ctx, redisOpTimeout)
 	defer cancel()
 	value, err := client.Get(ctx, key).Result()
 	if err != nil && !errors.Is(err, redis.Nil) {
-		markRedisUnhealthy()
+		markRedisUnhealthy(client)
 		return "", false, err
 	}
-	markRedisHealthy()
+
 	return value, err == nil, nil
 }
 
 func SetCache(key string, value any, expiration time.Duration) error {
-	return setCacheValue(key, value, expiration, "SetCache")
+	return setCacheValue(key, value, expiration)
 }
 
 func GetCache(key string) (string, error) {
@@ -90,7 +86,7 @@ func GetCache(key string) (string, error) {
 }
 
 func SetCacheBytes(key string, value []byte, expiration time.Duration) error {
-	return setCacheValue(key, value, expiration, "SetCacheBytes")
+	return setCacheValue(key, value, expiration)
 }
 
 func GetCacheBytes(key string) ([]byte, error) {
@@ -102,7 +98,7 @@ func GetCacheBytes(key string) ([]byte, error) {
 }
 
 func DeleteCache(key string) error {
-	return mutateCache(key, "DeleteCache", func(ctx context.Context, client *redis.Client) error {
+	return mutateCache(key, func(ctx context.Context, client *redis.Client) error {
 		return client.Del(ctx, key).Err()
 	}, func(time.Time) fallbackEntry {
 		return fallbackEntry{}

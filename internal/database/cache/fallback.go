@@ -9,9 +9,7 @@ import (
 	"time"
 )
 
-const (
-	fallbackMaxEntries = 10000
-)
+const fallbackMaxEntries = 10000
 
 type fallbackEntry struct {
 	value     string
@@ -23,17 +21,15 @@ var fallbackStore = struct {
 	mu    sync.Mutex
 	items map[string]fallbackEntry
 	queue list.List
+	sweep *time.Timer
 }{
 	items: make(map[string]fallbackEntry),
 }
 
 var (
-	errFallbackFull     = errors.New("in-memory fallback cache is full")
-	cacheKeySeed        = maphash.MakeSeed()
-	cacheKeyLocks       [256]sync.Mutex
-	fallbackJanitorOnce sync.Once
-	janitorStop         = make(chan struct{})
-	janitorStopOnce     sync.Once
+	errFallbackFull = errors.New("in-memory fallback cache is full")
+	cacheKeySeed    = maphash.MakeSeed()
+	cacheKeyLocks   [256]sync.Mutex
 )
 
 func valueAsString(value any) string {
@@ -52,7 +48,7 @@ func cacheKeyLock(key string) *sync.Mutex {
 }
 
 func storeFallback(key string, entry fallbackEntry) error {
-	if !redisConfigured.Load() && entry.expiresAt.IsZero() {
+	if backend.Load() == nil && entry.expiresAt.IsZero() {
 		clearFallback(key)
 		return nil
 	}
@@ -68,7 +64,9 @@ func storeFallback(key string, entry fallbackEntry) error {
 		entry.position = fallbackStore.queue.PushBack(key)
 	}
 	fallbackStore.items[key] = entry
-	fallbackJanitorOnce.Do(startFallbackJanitor)
+	if backend.Load() == nil && fallbackStore.sweep == nil {
+		fallbackStore.sweep = time.AfterFunc(fallbackReconcileEvery, sweepMemory)
+	}
 	return nil
 }
 
@@ -77,7 +75,7 @@ func loadFallback(key string) (fallbackEntry, bool) {
 	defer fallbackStore.mu.Unlock()
 	entry, ok := fallbackStore.items[key]
 	if ok && !entry.hasValue() {
-		if !redisConfigured.Load() {
+		if backend.Load() == nil {
 			fallbackStore.queue.Remove(entry.position)
 			delete(fallbackStore.items, key)
 			return fallbackEntry{}, false
@@ -101,4 +99,33 @@ func clearFallback(key string) {
 		delete(fallbackStore.items, key)
 	}
 	fallbackStore.mu.Unlock()
+}
+
+func stopMemorySweep() {
+	fallbackStore.mu.Lock()
+	defer fallbackStore.mu.Unlock()
+	if fallbackStore.sweep != nil {
+		fallbackStore.sweep.Stop()
+		fallbackStore.sweep = nil
+	}
+}
+
+func sweepMemory() {
+	fallbackStore.mu.Lock()
+	defer fallbackStore.mu.Unlock()
+	if fallbackStore.sweep == nil || backend.Load() != nil {
+		return
+	}
+	now := time.Now()
+	for key, entry := range fallbackStore.items {
+		if !now.Before(entry.expiresAt) {
+			fallbackStore.queue.Remove(entry.position)
+			delete(fallbackStore.items, key)
+		}
+	}
+	if len(fallbackStore.items) == 0 {
+		fallbackStore.sweep = nil
+		return
+	}
+	fallbackStore.sweep.Reset(fallbackReconcileEvery)
 }

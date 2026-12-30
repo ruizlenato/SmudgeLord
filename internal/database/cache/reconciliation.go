@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -27,44 +28,30 @@ func nextFallbackBatch() []string {
 	return keys
 }
 
-func startFallbackJanitor() {
-	go func() {
-		ticker := time.NewTicker(fallbackReconcileEvery)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-janitorStop:
-				return
-			case <-ticker.C:
-				for _, key := range nextFallbackBatch() {
-					select {
-					case <-janitorStop:
-						return
-					default:
-						reconcileFallbackKey(key)
-					}
-				}
-			}
+func (r *redisBackend) reconcileBatch() {
+	for _, key := range nextFallbackBatch() {
+		if r.ctx.Err() != nil {
+			return
 		}
-	}()
+		reconcileFallbackKey(r.ctx, key)
+	}
 }
 
-func reconcileFallbackKey(key string) {
+func reconcileFallbackKey(ctx context.Context, key string) {
 	lock := cacheKeyLock(key)
 	if !lock.TryLock() {
 		return
 	}
 	defer lock.Unlock()
 	if entry, ok := loadFallback(key); ok {
-		if client := ensureRedisClient(); client != nil {
-			reconcileFallback(client, key, entry)
+		if client := backend.Load().client(); client != nil {
+			reconcileFallback(ctx, client, key, entry)
 		}
 	}
 }
 
-func reconcileFallback(client *redis.Client, key string, entry fallbackEntry) {
-	ctx, cancel := redisContext()
+func reconcileFallback(ctx context.Context, client *redis.Client, key string, entry fallbackEntry) {
+	ctx, cancel := context.WithTimeout(ctx, redisOpTimeout)
 	defer cancel()
 	var err error
 	if entry.hasValue() {
@@ -73,9 +60,8 @@ func reconcileFallback(client *redis.Client, key string, entry fallbackEntry) {
 		err = client.Del(ctx, key).Err()
 	}
 	if err != nil {
-		markRedisUnhealthy()
+		markRedisUnhealthy(client)
 		return
 	}
 	clearFallback(key)
-	markRedisHealthy()
 }

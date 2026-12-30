@@ -3,199 +3,186 @@ package cache
 import (
 	"context"
 	"log/slog"
+	"math/rand/v2"
+	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/ruizlenato/smudgelord/internal/lifecycle"
 )
 
-const (
-	unhealthyCooldown    = 5 * time.Second
-	unhealthyLogInterval = 30 * time.Second
-	redisOpTimeout       = time.Second
-)
+const redisOpTimeout = time.Second
 
 var (
-	rdbMu         sync.RWMutex
-	rdb           *redis.Client
-	redisAddr     string
-	redisPassword string
-	redisDB       int
-	reconnectMu   sync.Mutex
+	redisLifecycle sync.Mutex
+	backend        atomic.Pointer[redisBackend]
 )
 
-var (
-	redisConfigured      atomic.Bool
-	clientInitialized    atomic.Bool
-	redisHealthy         atomic.Bool
-	unhealthyUntilNano   atomic.Int64
-	lastUnhealthyLogNano atomic.Int64
-)
-
-func newRedisClient(addr, password string, db int) *redis.Client {
-	return redis.NewClient(&redis.Options{
-		Addr:                  addr,
-		Password:              password,
-		DB:                    db,
-		MaxRetries:            -1,
-		DialerRetries:         1,
-		DialTimeout:           redisOpTimeout,
-		ReadTimeout:           redisOpTimeout,
-		WriteTimeout:          redisOpTimeout,
-		PoolTimeout:           redisOpTimeout,
-		ContextTimeoutEnabled: true,
-	})
+type redisBackend struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	done    chan error
+	failed  chan struct{}
+	ready   atomic.Pointer[redis.Client]
+	options redis.Options
 }
 
-func redisContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), redisOpTimeout)
-}
-
-func currentRedisClient() *redis.Client {
-	rdbMu.RLock()
-	client := rdb
-	rdbMu.RUnlock()
-	return client
-}
-
-func RedisClient(addr string, password string, db int) error {
-	reconnectMu.Lock()
-	defer reconnectMu.Unlock()
-
-	rdbMu.Lock()
-	redisAddr = addr
-	redisPassword = password
-	redisDB = db
-	rdbMu.Unlock()
-	redisConfigured.Store(true)
-
-	client := newRedisClient(addr, password, db)
-
-	ctx, cancel := redisContext()
-	defer cancel()
-
-	if _, err := client.Ping(ctx).Result(); err != nil {
-		_ = client.Close()
-		clientInitialized.Store(false)
-		markRedisUnhealthy()
+func RedisClient(addr, password string, db int) error {
+	redisLifecycle.Lock()
+	if err := stopRedis(); err != nil {
+		redisLifecycle.Unlock()
 		return err
 	}
-
-	rdbMu.Lock()
-	old := rdb
-	rdb = client
-	rdbMu.Unlock()
-	if old != nil {
-		_ = old.Close()
+	ctx, cancel := context.WithCancel(lifecycle.ShutdownContext())
+	r := &redisBackend{
+		ctx:    ctx,
+		cancel: cancel,
+		done:   make(chan error, 1),
+		failed: make(chan struct{}, 1),
+		options: redis.Options{
+			Addr:                  addr,
+			Password:              password,
+			DB:                    db,
+			MaxRetries:            -1,
+			DialerRetries:         1,
+			DialTimeout:           redisOpTimeout,
+			ReadTimeout:           redisOpTimeout,
+			WriteTimeout:          redisOpTimeout,
+			PoolTimeout:           redisOpTimeout,
+			ContextTimeoutEnabled: true,
+		},
 	}
-
-	clientInitialized.Store(true)
-	redisHealthy.Store(true)
-	return nil
+	backend.Store(r)
+	stopMemorySweep()
+	started := make(chan error, 1)
+	go r.run(started)
+	redisLifecycle.Unlock()
+	return <-started
 }
 
 func Close() error {
-	janitorStopOnce.Do(func() {
-		close(janitorStop)
-	})
+	redisLifecycle.Lock()
+	defer redisLifecycle.Unlock()
+	err := stopRedis()
+	stopMemorySweep()
+	return err
+}
 
-	reconnectMu.Lock()
-	defer reconnectMu.Unlock()
-
-	redisConfigured.Store(false)
-	clientInitialized.Store(false)
-	redisHealthy.Store(false)
-
-	rdbMu.Lock()
-	client := rdb
-	rdb = nil
-	rdbMu.Unlock()
-
-	if client != nil {
-		return client.Close()
+func stopRedis() error {
+	if r := backend.Swap(nil); r != nil {
+		r.cancel()
+		return <-r.done
 	}
 	return nil
 }
 
-func redisReady() bool {
-	if !clientInitialized.Load() {
-		return false
+func (r *redisBackend) client() *redis.Client {
+	if r != nil && r.ctx.Err() == nil {
+		return r.ready.Load()
 	}
-	if redisHealthy.Load() {
-		return true
-	}
-	return time.Now().UnixNano() > unhealthyUntilNano.Load()
+	return nil
 }
 
-func ensureRedisClient() *redis.Client {
-	client := currentRedisClient()
-	if client != nil && redisReady() {
-		return client
+func markRedisUnhealthy(client *redis.Client) {
+	if r := backend.Load(); r != nil && r.ready.CompareAndSwap(client, nil) {
+		r.failed <- struct{}{}
 	}
-	if !redisConfigured.Load() || time.Now().UnixNano() <= unhealthyUntilNano.Load() {
-		return nil
-	}
+}
 
-	reconnectMu.Lock()
-	defer reconnectMu.Unlock()
-
-	client = currentRedisClient()
-	if client != nil && redisReady() {
-		return client
-	}
-	if !redisConfigured.Load() || time.Now().UnixNano() <= unhealthyUntilNano.Load() {
-		return nil
-	}
-
-	rdbMu.RLock()
-	addr, password, db := redisAddr, redisPassword, redisDB
-	rdbMu.RUnlock()
-
-	if client == nil {
-		client = newRedisClient(addr, password, db)
-	}
-
-	ctx, cancel := redisContext()
+func (r *redisBackend) connect() (*redis.Client, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, redisOpTimeout)
 	defer cancel()
-
-	if _, err := client.Ping(ctx).Result(); err != nil {
-		markRedisUnhealthy()
-		if currentRedisClient() == nil {
-			_ = client.Close()
+	opts := r.options
+	network := "tcp"
+	if strings.HasPrefix(opts.Addr, "/") {
+		network = "unix"
+	}
+	dial := opts.NewDialer()
+	conn, err := dial(ctx, network, opts.Addr)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	var used atomic.Bool
+	opts.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if used.CompareAndSwap(false, true) {
+			return conn, nil
 		}
-		return nil
+		return dial(ctx, network, addr)
 	}
-
-	rdbMu.Lock()
-	if rdb == nil {
-		rdb = client
+	client := redis.NewClient(&opts)
+	err = client.Ping(ctx).Err()
+	stop()
+	if err == nil {
+		err = ctx.Err()
 	}
-	rdbMu.Unlock()
-
-	clientInitialized.Store(true)
-	markRedisHealthy()
-	return client
+	if err != nil {
+		client.Close()
+		conn.Close()
+		return nil, err
+	}
+	return client, nil
 }
 
-func markRedisHealthy() {
-	if !redisHealthy.Swap(true) {
-		slog.Info("Redis cache connection recovered")
-	}
+func retryDelay(attempt int) time.Duration {
+	steps := [...]time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute}
+	delay := steps[min(attempt, len(steps)-1)]
+	return min(5*time.Minute, delay-delay/10+rand.N(delay/5))
 }
 
-func markRedisUnhealthy() {
-	redisHealthy.Store(false)
-	unhealthyUntilNano.Store(time.Now().Add(unhealthyCooldown).UnixNano())
-}
-
-func logCacheUnhealthy(message string) {
-	now := time.Now().UnixNano()
-	last := lastUnhealthyLogNano.Load()
-	if now-last < int64(unhealthyLogInterval) {
-		return
+func (r *redisBackend) run(initial chan<- error) {
+	client, err := r.connect()
+	r.ready.Store(client)
+	initial <- err
+	defer func() {
+		r.ready.Store(nil)
+		var err error
+		if client != nil {
+			err = client.Close()
+		}
+		r.done <- err
+	}()
+	ticker := time.NewTicker(fallbackReconcileEvery)
+	defer ticker.Stop()
+	var probe <-chan time.Time
+	var started time.Time
+	var attempts int
+	schedule := func() {
+		started = time.Now()
+		attempts = 0
+		probe = time.After(retryDelay(0))
 	}
-	if lastUnhealthyLogNano.CompareAndSwap(last, now) {
-		slog.Info(message)
+	if client == nil {
+		schedule()
+	}
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-r.failed:
+			client.Close()
+			client = nil
+			schedule()
+			slog.Warn("Redis unavailable, using in-memory cache")
+		case <-probe:
+			attempts++
+			next, err := r.connect()
+			if err != nil {
+				slog.Debug("Redis recovery probe failed", "attempt", attempts, "error", err)
+				probe = time.After(retryDelay(attempts))
+				continue
+			}
+			probe = nil
+			client = next
+			r.ready.Store(client)
+			slog.Info("Redis cache connection recovered", "attempts", attempts, "downtime", time.Since(started))
+			r.reconcileBatch()
+		case <-ticker.C:
+			r.reconcileBatch()
+		}
 	}
 }
