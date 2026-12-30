@@ -394,7 +394,9 @@ func clipCaptionTokens(tokens []captionToken, limit int) (string, int) {
 		out.WriteString(utils.EscapeHTML(tokens[cut.token].text[:cut.bytes]))
 	}
 	for i := len(openTags) - 1; i >= 0; i-- {
-		out.WriteString("</" + openTags[i] + ">")
+		out.WriteString("</")
+		out.WriteString(openTags[i])
+		out.WriteByte('>')
 	}
 	return out.String(), cut.length
 }

@@ -306,7 +306,9 @@ func buildMarketplaceCaption(title, price, seller, description string) string {
 		if sb.Len() > 0 {
 			sb.WriteString("\n")
 		}
-		sb.WriteString("<blockquote expandable>" + html.EscapeString(description) + "</blockquote>")
+		sb.WriteString("<blockquote expandable>")
+		sb.WriteString(html.EscapeString(description))
+		sb.WriteString("</blockquote>")
 	}
 	return sb.String()
 }
