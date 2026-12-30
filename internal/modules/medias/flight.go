@@ -11,6 +11,7 @@ import (
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
 
+	"github.com/ruizlenato/smudgelord/internal/metrics"
 	"github.com/ruizlenato/smudgelord/internal/modules/medias/downloader"
 )
 
@@ -68,6 +69,7 @@ func acquireSharedDelivery(ctx context.Context, key string, load func() download
 	if !exists {
 		f.prepare(load)
 	} else {
+		metrics.RecordShared()
 		select {
 		case <-f.ready:
 		case <-ctx.Done():

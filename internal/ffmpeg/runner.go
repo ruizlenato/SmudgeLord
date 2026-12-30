@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/ruizlenato/smudgelord/internal/metrics"
 )
 
 const (
@@ -53,7 +55,9 @@ func (tail *ffmpegStderrTail) String() string {
 }
 
 func Run(ctx context.Context, timeout time.Duration, stdin io.Reader, args ...string) (Result, error) {
-	return runFFmpegWithSem(ctx, timeout, ffmpegSem, stdin, args...)
+	result, err := runFFmpegWithSem(ctx, timeout, ffmpegSem, stdin, args...)
+	metrics.RecordFFmpegError(err)
+	return result, err
 }
 
 func runFFmpegWithSem(ctx context.Context, timeout time.Duration, sem chan struct{}, stdin io.Reader, args ...string) (Result, error) {
@@ -102,3 +106,5 @@ func runFFmpegWithSem(ctx context.Context, timeout time.Duration, sem chan struc
 		Stderr: strings.TrimSpace(stderr.String()),
 	}, err
 }
+
+func Activity() (active, limit int) { return len(ffmpegSem), cap(ffmpegSem) }

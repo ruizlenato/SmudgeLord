@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/ruizlenato/smudgelord/internal/metrics"
 )
 
 func setCacheValue(key string, value any, expiration time.Duration) error {
@@ -50,6 +52,12 @@ func mutateCache(key string, write func(context.Context, *redis.Client) error, f
 var ErrRedisUnavailable = errors.New("Redis cache unavailable")
 
 func Lookup(key string) (string, bool, error) {
+	value, found, err := lookup(key)
+	metrics.RecordCache(found, err)
+	return value, found, err
+}
+
+func lookup(key string) (string, bool, error) {
 	lock := cacheKeyLock(key)
 	lock.Lock()
 	defer lock.Unlock()
