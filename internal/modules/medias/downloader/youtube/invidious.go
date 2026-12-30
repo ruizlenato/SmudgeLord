@@ -1,6 +1,7 @@
 package youtube
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -602,6 +603,7 @@ func downloadInvidiousRanged(streamURL string, contentLength int64) (*os.File, f
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var chunk bytes.Buffer
 			for {
 				index := next.Add(1) - 1
 				if index >= chunkCount || ctx.Err() != nil {
@@ -614,7 +616,7 @@ func downloadInvidiousRanged(streamURL string, contentLength int64) (*os.File, f
 					to = contentLength - 1
 				}
 
-				data, err := fetchInvidiousRange(ctx, streamURL, from, to)
+				data, err := fetchInvidiousRange(ctx, streamURL, from, to, &chunk)
 				if err != nil {
 					fail(err)
 					return
@@ -652,14 +654,14 @@ func downloadInvidiousRanged(streamURL string, contentLength int64) (*os.File, f
 	return tmpFile, cleanup, nil
 }
 
-func fetchInvidiousRange(ctx context.Context, streamURL string, from, to int64) ([]byte, error) {
+func fetchInvidiousRange(ctx context.Context, streamURL string, from, to int64, chunk *bytes.Buffer) ([]byte, error) {
 	var lastErr error
 	for attempt := 0; attempt < invidiousChunkRetries; attempt++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 
-		data, err := fetchInvidiousRangeOnce(ctx, streamURL, from, to)
+		data, err := fetchInvidiousRangeOnce(ctx, streamURL, from, to, chunk)
 		if err == nil {
 			return data, nil
 		}
@@ -683,7 +685,7 @@ func fetchInvidiousRange(ctx context.Context, streamURL string, from, to int64) 
 	return nil, lastErr
 }
 
-func fetchInvidiousRangeOnce(ctx context.Context, streamURL string, from, to int64) ([]byte, error) {
+func fetchInvidiousRangeOnce(ctx context.Context, streamURL string, from, to int64, chunk *bytes.Buffer) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
 	if err != nil {
 		return nil, err
@@ -710,7 +712,10 @@ func fetchInvidiousRangeOnce(ctx context.Context, streamURL string, from, to int
 	if response.ContentLength > expected {
 		return nil, fmt.Errorf("chunk %d-%d has invalid Content-Length: %d", from, to, response.ContentLength)
 	}
-	return io.ReadAll(io.LimitReader(response.Body, expected+1))
+	chunk.Reset()
+	chunk.Grow(int(expected) + bytes.MinRead)
+	_, err = chunk.ReadFrom(io.LimitReader(response.Body, expected+1))
+	return chunk.Bytes(), err
 }
 
 func isTerminalInvidiousStreamError(err error) bool {
