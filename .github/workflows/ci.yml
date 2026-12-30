@@ -1,0 +1,54 @@
+name: Go CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: '1'
+      GOFLAGS: -mod=readonly
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+      - name: Check dependencies
+        run: |
+          go mod tidy -diff
+          go mod download
+          go mod verify
+      - name: Install analysis tools
+        run: |
+          export GOBIN="$RUNNER_TEMP/go-tools"
+          go install mvdan.cc/gofumpt@v0.12.0
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          printf '%s\n' "$GOBIN" >> "$GITHUB_PATH"
+      - name: Check formatting
+        run: |
+          files=$(gofumpt -l .)
+          if [[ -n "$files" ]]; then
+            printf 'Go files requiring gofumpt:\n%s\n' "$files"
+            exit 1
+          fi
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Lint
+        run: golangci-lint run ./...
+      - name: Run Staticcheck
+        run: staticcheck -tests=false ./...
+      - name: Check for vulnerabilities
+        run: govulncheck ./...

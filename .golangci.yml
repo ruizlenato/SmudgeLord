@@ -1,0 +1,18 @@
+version: '2'
+
+run:
+  tests: false
+
+linters:
+  enable:
+    - rowserrcheck
+  settings:
+    errcheck:
+      exclude-functions:
+        - '(*database/sql.Rows).Close'
+        - '(*github.com/ruizlenato/smudgelord/internal/modules/medias/downloader.mediaBody).Close'
+        - '(io.ReadCloser).Close'
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
