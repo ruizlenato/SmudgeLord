@@ -219,8 +219,6 @@ func spoolM3U8(ctx context.Context, raw []byte, m3u8URL *url.URL, client *http.C
 		return nil, nil, err
 	}
 
-	remainingFailures := 0
-	var firstErr error
 	for _, index := range failedIndexes {
 		segment, err := download(index, true)
 		segmentFiles[index] = segment.name
@@ -230,17 +228,9 @@ func spoolM3U8(ctx context.Context, raw []byte, m3u8URL *url.URL, client *http.C
 			if errors.As(err, &sizeErr) || errors.As(err, &cleanupErr) || ctx.Err() != nil {
 				return nil, nil, err
 			}
-			remainingFailures++
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
+			return nil, nil, fmt.Errorf("required HLS segment %d/%d failed after retries: %w", index+1, segmentCount, err)
 		}
 		totalSize += segment.size
-	}
-
-	if remainingFailures > 0 {
-		return nil, nil, fmt.Errorf("%d/%d segments failed to download (first: %w)", remainingFailures, segmentCount, firstErr)
 	}
 
 	return mergeSegments(ctx, segmentFiles, totalSize, limit)

@@ -157,6 +157,15 @@ type mediaLimitTransport struct {
 	limit     int64
 }
 
+func hasRedirectLocation(response *http.Response) bool {
+	switch response.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return response.Header.Get("Location") != ""
+	default:
+		return false
+	}
+}
+
 func (t mediaLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := t.ctx.Err(); err != nil {
 		if req.Body != nil {
@@ -178,10 +187,12 @@ func (t mediaLimitTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if response.Request == nil {
 		response.Request = req
 	}
-	if err := checkMediaSize(response.ContentLength, t.limit); err != nil {
-		response.Body.Close()
-		finish()
-		return nil, err
+	if !hasRedirectLocation(response) {
+		if err := checkMediaSize(response.ContentLength, t.limit); err != nil {
+			response.Body.Close()
+			finish()
+			return nil, err
+		}
 	}
 	body := limitMediaBody(ctx, response.Body, t.limit)
 	response.Body = &mediaBody{
@@ -240,7 +251,7 @@ func openMediaResponse(ctx context.Context, mediaURL string, response *http.Resp
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			solved, err := solver(mediaURL, mediaClientWithLimit(ctx, client, min(limit, maxInMemoryMediaSize)))
+			solved, err := solver(mediaURL, mediaClientWithLimit(ctx, client, limit))
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				if solved != nil && solved.Body != nil {
 					solved.Body.Close()

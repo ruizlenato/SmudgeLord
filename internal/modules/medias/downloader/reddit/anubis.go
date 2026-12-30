@@ -172,7 +172,49 @@ func solvePowChallenge(randomData string, difficulty int) (string, int, error) {
 	return "", 0, fmt.Errorf("PoW challenge not solved within timeout")
 }
 
-func solveAnubisCore(targetURL string, client *http.Client) (body []byte, statusCode int, contentType string, requestURL *url.URL, err error) {
+type replayAnubisBody struct {
+	io.Reader
+	io.Closer
+}
+
+func bufferAnubisResponse(response *http.Response, reader io.Reader, readBody func(io.Reader) ([]byte, error)) ([]byte, bool, error) {
+	defer response.Body.Close()
+	body, err := readBody(reader)
+	if err != nil {
+		return nil, false, err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	response.ContentLength = int64(len(body))
+	return body, len(body) != 0, nil
+}
+
+func inspectAnubisResponse(response *http.Response, streamMedia bool) ([]byte, bool, error) {
+	if !streamMedia {
+		return bufferAnubisResponse(response, response.Body, io.ReadAll)
+	}
+	const sniffBytes = 4096
+	buffered := bufio.NewReaderSize(response.Body, sniffBytes)
+	prefix, err := buffered.Peek(sniffBytes)
+	if err != nil && !errors.Is(err, io.EOF) {
+		response.Body.Close()
+		return nil, false, err
+	}
+	contentType := strings.ToLower(response.Header.Get("Content-Type"))
+	if !strings.Contains(contentType, "html") && !strings.HasPrefix(http.DetectContentType(prefix), "text/html") && !looksLikeBlockPage(string(prefix)) {
+		response.Body = replayAnubisBody{Reader: buffered, Closer: response.Body}
+		return nil, len(prefix) != 0, nil
+	}
+	const maxChallengePageSize = 1 << 20
+	return bufferAnubisResponse(response, buffered, func(reader io.Reader) ([]byte, error) {
+		body, err := io.ReadAll(io.LimitReader(reader, maxChallengePageSize+1))
+		if err == nil && len(body) > maxChallengePageSize {
+			return nil, fmt.Errorf("challenge HTML exceeds %d bytes", maxChallengePageSize)
+		}
+		return body, err
+	})
+}
+
+func solveAnubisCore(targetURL string, client *http.Client, streamMedia bool) (*http.Response, error) {
 	if client.Jar == nil {
 		jar, _ := cookiejar.New(nil)
 		client.Jar = jar
@@ -180,7 +222,7 @@ func solveAnubisCore(targetURL string, client *http.Client) (body []byte, status
 
 	req, err := http.NewRequest("GET", targetURL, nil)
 	if err != nil {
-		return nil, 0, "", nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 	for k, v := range downloader.GenericHeaders {
 		req.Header.Set(k, v)
@@ -188,42 +230,38 @@ func solveAnubisCore(targetURL string, client *http.Client) (body []byte, status
 
 	response, err := client.Do(req)
 	if err != nil {
-		return nil, 0, "", nil, fmt.Errorf("failed to get challenge page: %w", err)
+		return nil, fmt.Errorf("failed to get challenge page: %w", err)
 	}
 
-	body, err = io.ReadAll(response.Body)
-	response.Body.Close()
+	body, _, err := inspectAnubisResponse(response, streamMedia)
 	if err != nil {
-		return nil, 0, "", nil, fmt.Errorf("failed to read challenge page: %w", err)
+		return nil, fmt.Errorf("failed to read challenge page: %w", err)
 	}
 
 	if !looksLikeBlockPage(string(body)) {
-		reqURL := response.Request.URL
-		if reqURL == nil {
-			reqURL, _ = url.Parse(targetURL)
-		}
-		return body, response.StatusCode, response.Header.Get("Content-Type"), reqURL, nil
+		return response, nil
 	}
-
-	return completeAnubisChallenge(req, client, body, io.ReadAll, func(body []byte) bool {
+	response.Body.Close()
+	return completeAnubisChallenge(req, client, body, func(response *http.Response) ([]byte, bool, error) {
+		return inspectAnubisResponse(response, streamMedia)
+	}, func(body []byte) bool {
 		return looksLikeBlockPage(string(body))
-	})
+	}, !streamMedia)
 }
 
-func completeAnubisChallenge(req *http.Request, client *http.Client, body []byte, readBody func(io.Reader) ([]byte, error), isBlockPage func([]byte) bool) ([]byte, int, string, *url.URL, error) {
-	targetURL := req.URL.String()
-	info := extractAnubisChallengeInfo(string(body), targetURL)
+func completeAnubisChallenge(req *http.Request, client *http.Client, body []byte, inspect func(*http.Response) ([]byte, bool, error), isBlockPage func([]byte) bool, inspectFinal bool) (*http.Response, error) {
+	info := extractAnubisChallengeInfo(string(body), req.URL.String())
 	if info == nil {
-		return nil, 0, "", nil, fmt.Errorf("failed to extract anubis challenge info")
+		return nil, fmt.Errorf("failed to extract anubis challenge info")
 	}
 
 	if info.Algorithm != "fast" && info.Algorithm != "slow" {
-		return nil, 0, "", nil, fmt.Errorf("unsupported algorithm: %s", info.Algorithm)
+		return nil, fmt.Errorf("unsupported algorithm: %s", info.Algorithm)
 	}
 
 	responseHash, nonce, err := solvePowChallenge(info.RandomData, info.Difficulty)
 	if err != nil {
-		return nil, 0, "", nil, fmt.Errorf("failed to solve PoW: %w", err)
+		return nil, fmt.Errorf("failed to solve PoW: %w", err)
 	}
 
 	elapsedMs := 100
@@ -239,48 +277,36 @@ func completeAnubisChallenge(req *http.Request, client *http.Client, body []byte
 
 	passReq, err := http.NewRequestWithContext(req.Context(), http.MethodGet, passURL, nil)
 	if err != nil {
-		return nil, 0, "", nil, fmt.Errorf("failed to create pass request: %w", err)
+		return nil, fmt.Errorf("failed to create pass request: %w", err)
 	}
 	passReq.Header = req.Header.Clone()
 
 	passResp, err := client.Do(passReq)
 	if err != nil {
-		return nil, 0, "", nil, fmt.Errorf("failed to pass challenge: %w", err)
+		return nil, fmt.Errorf("failed to pass challenge: %w", err)
 	}
 
-	passBody, err := readBody(passResp.Body)
+	passBody, nonEmpty, err := inspect(passResp)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read pass response: %w", err)
+	}
+
+	if passResp.StatusCode == http.StatusOK && nonEmpty && !isBlockPage(passBody) {
+		return passResp, nil
+	}
 	passResp.Body.Close()
+
+	finalResp, err := client.Do(req.Clone(req.Context()))
 	if err != nil {
-		return nil, 0, "", nil, fmt.Errorf("failed to read pass response: %w", err)
+		return nil, fmt.Errorf("failed to get final response: %w", err)
 	}
 
-	if passResp.StatusCode == http.StatusOK && len(passBody) > 0 && !isBlockPage(passBody) {
-		reqURL := req.URL
-		if passResp.Request != nil && passResp.Request.URL != nil {
-			reqURL = passResp.Request.URL
+	if inspectFinal {
+		if _, _, err := inspect(finalResp); err != nil {
+			return nil, fmt.Errorf("failed to read final response: %w", err)
 		}
-		return passBody, passResp.StatusCode, passResp.Header.Get("Content-Type"), reqURL, nil
 	}
-
-	req2 := req.Clone(req.Context())
-
-	finalResp, err := client.Do(req2)
-	if err != nil {
-		return nil, 0, "", nil, fmt.Errorf("failed to get final response: %w", err)
-	}
-
-	finalBody, err := readBody(finalResp.Body)
-	finalResp.Body.Close()
-	if err != nil {
-		return nil, 0, "", nil, fmt.Errorf("failed to read final response: %w", err)
-	}
-
-	return finalBody, finalResp.StatusCode, finalResp.Header.Get("Content-Type"), req2.URL, nil
-}
-
-type bufferedAnubisBody struct {
-	io.Reader
-	io.Closer
+	return finalResp, nil
 }
 
 func looksLikeThumbnailBlockPage(body []byte) bool {
@@ -309,7 +335,7 @@ func fetchAnubisThumbnail(req *http.Request, client *http.Client) (*http.Respons
 		return nil, err
 	}
 	if !looksLikeThumbnailBlockPage(prefix) {
-		response.Body = bufferedAnubisBody{Reader: reader, Closer: response.Body}
+		response.Body = replayAnubisBody{Reader: reader, Closer: response.Body}
 		return response, nil
 	}
 	body, err := downloader.ReadThumbnailBody(reader)
@@ -317,33 +343,17 @@ func fetchAnubisThumbnail(req *http.Request, client *http.Client) (*http.Respons
 	if err != nil {
 		return nil, err
 	}
-	body, status, contentType, _, err := completeAnubisChallenge(req, client, body, downloader.ReadThumbnailBody, looksLikeThumbnailBlockPage)
-	if err != nil {
-		return nil, err
-	}
-	return &http.Response{
-		StatusCode:    status,
-		Header:        http.Header{"Content-Type": {contentType}},
-		Body:          io.NopCloser(bytes.NewReader(body)),
-		ContentLength: int64(len(body)),
-		Request:       req,
-	}, nil
+	return completeAnubisChallenge(req, client, body, func(response *http.Response) ([]byte, bool, error) {
+		return bufferAnubisResponse(response, response.Body, downloader.ReadThumbnailBody)
+	}, looksLikeThumbnailBlockPage, true)
 }
 
 func solveAnubisChallengeForURL(challengeURL string, client *http.Client) (*http.Response, error) {
-	body, statusCode, contentType, reqURL, err := solveAnubisCore(challengeURL, client)
-	if err != nil {
-		return nil, err
-	}
-
-	return &http.Response{
-		StatusCode: statusCode,
-		Header:     http.Header{"Content-Type": []string{contentType}},
-		Body:       io.NopCloser(bytes.NewReader(body)),
-		Request:    &http.Request{URL: reqURL},
-	}, nil
+	return solveAnubisCore(challengeURL, client, false)
 }
 
 func (h *Handler) anubisSolver() downloader.AnubisSolver {
-	return solveAnubisChallengeForURL
+	return func(mediaURL string, client *http.Client) (*http.Response, error) {
+		return solveAnubisCore(mediaURL, client, true)
+	}
 }

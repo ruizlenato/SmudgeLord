@@ -152,7 +152,8 @@ func FetchWithClientAndResponse(mediaURL string, client *http.Client, anubisSolv
 		client = httpclient.SegmentClient
 	}
 
-	req, err := http.NewRequestWithContext(lifecycle.ShutdownContext(), "GET", mediaURL, nil)
+	ctx := lifecycle.ShutdownContext()
+	req, err := http.NewRequestWithContext(ctx, "GET", mediaURL, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -173,7 +174,7 @@ func FetchWithClientAndResponse(mediaURL string, client *http.Client, anubisSolv
 
 	if isAnubisChallenge(body) {
 		if anubisSolver != nil {
-			solved, solveErr := anubisSolver(mediaURL, client)
+			solved, solveErr := anubisSolver(mediaURL, mediaClientWithLimit(ctx, client, maxInMemoryMediaSize))
 			if solveErr != nil {
 				return nil, nil, solveErr
 			}
@@ -181,7 +182,10 @@ func FetchWithClientAndResponse(mediaURL string, client *http.Client, anubisSolv
 				return nil, nil, fmt.Errorf("missing media response body")
 			}
 			defer solved.Body.Close()
-			solvedBody, err := io.ReadAll(solved.Body)
+			if err := checkMediaSize(solved.ContentLength, maxInMemoryMediaSize); err != nil {
+				return nil, nil, err
+			}
+			solvedBody, err := io.ReadAll(limitMedia(ctx, solved.Body, maxInMemoryMediaSize))
 			return solvedBody, solved, err
 		}
 		return nil, nil, fmt.Errorf("received Anubis challenge page for %s", mediaURL)
