@@ -191,7 +191,7 @@ func (delivery DeliveredMedia) cacheEntry(post PostInfo) (Medias, error) {
 }
 
 func SetMediaCache(delivery DeliveredMedia, postInfo PostInfo) error {
-	if postInfo.mediaCacheKey == "" {
+	if postInfo.mediaCacheKey == "" || (!delivery.article && postInfo.Article != nil && len(postInfo.Article.Media) > len(delivery.files)) {
 		return ErrNoCacheableMedia
 	}
 	album, err := delivery.cacheEntry(postInfo)

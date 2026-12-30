@@ -317,7 +317,10 @@ func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo do
 	result.Err = postInfo.Err
 	var sendErr error
 	sentAsArticle := false
-	if len(postInfo.Medias) > 0 && !telegram.IsPrivateChat(&msg.Chat) && !showCaption {
+	if !telegram.IsPrivateChat(&msg.Chat) && !showCaption {
+		if len(postInfo.Medias) == 0 {
+			return DeliveryResult{Status: DeliverySkipped}
+		}
 		text := i18n("open-link", map[string]any{"service": postInfo.Service})
 		delivery.Caption = fmt.Sprintf("<a href='%s'>🔗 %s</a>", html.EscapeString(url), html.EscapeString(text))
 	} else if postInfo.Article != nil {
@@ -334,7 +337,7 @@ func (f *downloadFlight) sendMedia(b *gotgbot.Bot, ctx *ext.Context, postInfo do
 		}
 		var batchErr error
 		result.Messages, batchErr = f.sendMediaBatches(b, ctx, delivery, url, i18n)
-		if batchErr == nil && (postInfo.Article == nil || len(postInfo.Article.Media) <= len(postInfo.Medias)) {
+		if batchErr == nil {
 			sendErr = nil
 		} else {
 			sendErr = errors.Join(sendErr, batchErr)
@@ -398,7 +401,7 @@ func (f *downloadFlight) sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, post
 		cachedBatch := isCachedMediaBatch(batch.Medias)
 		repairedPhotos := false
 		for attempt := 0; attempt <= maxSendRetries; attempt++ {
-			sent, err = sendWithReusableMedia(b, ctx.EffectiveMessage, len(batch.Medias), attempt == 0 && !cachedBatch, len(allSent) == 0, batch.Medias,
+			sent, err = sendWithReusableMedia(b, ctx.EffectiveMessage, len(batch.Medias), attempt == 0 && !cachedBatch, len(batchErrors) == 0, batch.Medias,
 				func() ([]gotgbot.InputMedia, bool) { return f.reuseBatch(batch.Medias, i) },
 				func(media []gotgbot.InputMedia) ([]gotgbot.Message, error) {
 					request := batch
@@ -408,7 +411,7 @@ func (f *downloadFlight) sendMediaBatches(b *gotgbot.Bot, ctx *ext.Context, post
 			if err == nil {
 				break
 			}
-			canRetry := len(allSent) == 0 && len(sent) == 0 && attempt < maxSendRetries
+			canRetry := len(batchErrors) == 0 && len(sent) == 0 && attempt < maxSendRetries
 			if errors.Is(err, context.Canceled) {
 				break
 			}

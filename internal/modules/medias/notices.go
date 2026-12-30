@@ -120,7 +120,7 @@ func handleNoMediaNotice(b *gotgbot.Bot, ctx *ext.Context, postInfo downloader.P
 		if !telegram.IsGroupLikeChat(chatType) || postInfo.UnavailableReason != "" || showErrors {
 			sendNoMediaNotice(b, ctx, postInfo, i18n)
 		}
-	case downloader.PostNoMedia, downloader.PostFailed:
+	case downloader.PostFailed:
 		if !telegram.IsGroupLikeChat(chatType) || showErrors {
 			sendNoMediaNotice(b, ctx, postInfo, i18n)
 		}
