@@ -4,6 +4,7 @@ package reddit
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -128,9 +129,26 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return postInfo
 	}
 
-	medias, caption, noMedia, cleanup := handler.processMedia()
+	medias, caption, noMedia, cleanup := handler.getRedlibData()
 	if noMedia {
 		return downloader.PostInfo{ID: postID, Status: downloader.PostNoMedia, Cleanup: cleanup}
+	}
+	if medias == nil {
+		data, err := handler.getAPIData()
+		if err != nil {
+			return downloader.NewErrorPostInfo(postID, err)
+		}
+		if data.IsSelf {
+			return downloader.NewNoMediaPostInfo(postID)
+		}
+		medias, cleanup, err = handler.processAPIMedia(data)
+		if err != nil {
+			if cleanup != nil {
+				cleanup()
+			}
+			return downloader.NewErrorPostInfo(postID, err)
+		}
+		caption = handler.processAPICaption(data)
 	}
 	if medias == nil {
 		return downloader.PostInfo{ID: postID, Cleanup: cleanup}
@@ -209,65 +227,22 @@ func resolveRedditShortURL(rawURL string) (string, error) {
 	return resp.Request.URL.String(), nil
 }
 
-func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, bool, func()) {
-	medias, caption, noMedia, cleanup := h.getRedlibData()
-	if medias != nil {
-		return medias, caption, false, cleanup
-	}
-	if noMedia {
-		return nil, "", true, cleanup
-	}
-
-	if data := h.getAPIData(); data != nil {
-		if data.IsSelf {
-			return nil, "", true, cleanup
-		}
-		medias, mediaCleanup, err := h.processAPIMedia(data)
-		if err != nil {
-			if mediaCleanup != nil {
-				mediaCleanup()
-			}
-			return nil, "", false, cleanup
-		}
-		if medias == nil {
-			return nil, "", false, cleanup
-		}
-		if len(medias) == 0 {
-			return nil, "", false, cleanup
-		}
-		return medias, h.processAPICaption(data), false, downloader.CombineCleanups(cleanup, mediaCleanup)
-	}
-
-	return nil, "", false, cleanup
-}
-
 func (h *Handler) getRedlibData() ([]gotgbot.InputMedia, string, bool, func()) {
 	postRef := fmt.Sprintf("%s/%s", h.subreddit, h.postID)
 	startIdx := int(atomic.AddUint64(&redlibRouteCounter, 1)-1) % len(redlibInstances)
 
 	ordered := make([]string, 0, len(redlibInstances)+len(redlibFallbackInstances))
-	cooledDown := make([]string, 0, len(redlibInstances)+len(redlibFallbackInstances))
-	for i := 0; i < len(redlibInstances); i++ {
-		instance := redlibInstances[(startIdx+i)%len(redlibInstances)]
-		if redlibCooldowns.Active(instance) {
-			cooledDown = append(cooledDown, instance)
-			continue
-		}
-		ordered = append(ordered, instance)
-	}
-	for _, instance := range redlibFallbackInstances {
-		if redlibCooldowns.Active(instance) {
-			cooledDown = append(cooledDown, instance)
-			continue
-		}
-		ordered = append(ordered, instance)
-	}
-	ordered = append(ordered, cooledDown...)
+	ordered = append(ordered, redlibInstances[startIdx:]...)
+	ordered = append(ordered, redlibInstances[:startIdx]...)
+	ordered = append(ordered, redlibFallbackInstances...)
 
 	ctx := lifecycle.ShutdownContext()
 	for _, instance := range ordered {
 		if ctx.Err() != nil {
 			break
+		}
+		if redlibCooldowns.Active(instance) {
+			continue
 		}
 		targetURL := fmt.Sprintf("%s/r/%s/comments/%s", instance, h.subreddit, h.postID)
 
@@ -687,42 +662,57 @@ func (h *Handler) processRedlibGallery(content [][][]byte, response *http.Respon
 	return collection.Medias, collection.Cleanup
 }
 
-func (h *Handler) getAPIData() *Data {
-	response, err := httpclient.Request(fmt.Sprintf("https://www.reddit.com/r/%s/comments/%s/.json?raw_json=1", h.subreddit, h.postID), httpclient.RequestParams{
-		Method:  "GET",
-		Headers: downloader.GenericHeaders,
-	})
-
-	if err != nil || response == nil || response.Body == nil || response.StatusCode != http.StatusOK {
-		if response != nil && response.Body != nil {
-			response.Body.Close()
-		}
-		response, err = httpclient.Request(fmt.Sprintf("https://api.reddit.com/api/info/?id=t3_%s", h.postID),
-			httpclient.RequestParams{
-				Method:  "GET",
-				Headers: downloader.GenericHeaders,
-			})
-		if err != nil || response.Body == nil {
-			return nil
-		}
-		defer response.Body.Close()
-
-		var data KindData
-		err = json.NewDecoder(response.Body).Decode(&data)
-		if err != nil || len(data.Data.Children) == 0 {
-			return nil
-		}
-		return &data.Data.Children[0].Data
+func (h *Handler) getAPIData() (*Data, error) {
+	endpoints := []string{
+		fmt.Sprintf("https://www.reddit.com/r/%s/comments/%s/.json?raw_json=1", h.subreddit, h.postID),
+		fmt.Sprintf("https://api.reddit.com/api/info/?id=t3_%s", h.postID),
 	}
-	defer response.Body.Close()
-
-	var data RedditPost
-	err = json.NewDecoder(response.Body).Decode(&data)
-	if err != nil || len(data) == 0 || len(data[0].Data.Children) == 0 {
-		return nil
+	var lastErr error
+	for i, endpoint := range endpoints {
+		response, err := httpclient.RequestContext(lifecycle.ShutdownContext(), endpoint, httpclient.RequestParams{Method: http.MethodGet, Headers: downloader.GenericHeaders})
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		data, err := decodeRedditPost(response, endpoint, i == 0)
+		response.Body.Close()
+		if err == nil || errors.Is(err, downloader.ErrPrivateMedia) {
+			return data, err
+		}
+		lastErr = err
 	}
+	return nil, lastErr
+}
 
-	return &data[0].Data.Children[0].Data
+func decodeRedditPost(response *http.Response, endpoint string, listing bool) (*Data, error) {
+	decoder := json.NewDecoder(response.Body)
+	if response.StatusCode != http.StatusOK {
+		if response.StatusCode == http.StatusForbidden {
+			var failure struct {
+				Reason string `json:"reason"`
+			}
+			if decoder.Decode(&failure) == nil && failure.Reason == "private" {
+				return nil, downloader.ErrPrivateMedia
+			}
+		}
+		return nil, &downloader.HTTPStatusError{Code: response.StatusCode, URL: endpoint}
+	}
+	var data KindData
+	if listing {
+		var posts RedditPost
+		if err := decoder.Decode(&posts); err != nil {
+			return nil, err
+		}
+		if len(posts) > 0 {
+			data = posts[0]
+		}
+	} else if err := decoder.Decode(&data); err != nil {
+		return nil, err
+	}
+	if len(data.Data.Children) == 0 {
+		return nil, fmt.Errorf("missing Reddit post")
+	}
+	return &data.Data.Children[0].Data, nil
 }
 
 func (h *Handler) processAPIMedia(data *Data) ([]gotgbot.InputMedia, func(), error) {

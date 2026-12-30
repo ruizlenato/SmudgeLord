@@ -3,12 +3,12 @@ package threads
 type Handler struct {
 	username   string
 	postID     string
-	postURL    string
 	incomplete bool
 }
 
 type ThreadsData *struct {
-	Data ThreadsDataData `json:"data"`
+	Errors []struct{}      `json:"errors"`
+	Data   ThreadsDataData `json:"data"`
 }
 
 type ThreadsDataData struct {

@@ -18,6 +18,10 @@ import (
 
 const maxInMemoryMediaSize int64 = 16 << 20
 
+func IsTerminalPageStatus(code int) bool {
+	return code >= http.StatusBadRequest && code < http.StatusInternalServerError && code != http.StatusRequestTimeout
+}
+
 func NewRetryCaller(maxAttempts int, startDelay, maxDelay time.Duration) *httpclient.RetryCaller {
 	return &httpclient.RetryCaller{
 		Caller:       httpclient.DefaultHTTPCaller,

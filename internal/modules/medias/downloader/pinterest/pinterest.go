@@ -4,10 +4,12 @@ package pinterest
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -119,6 +121,13 @@ func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func(), error) {
 		htmlBody, err := h.fetchPinHTML()
 		if err != nil {
 			lastFetchErr = err
+			var status *downloader.HTTPStatusError
+			if errors.As(err, &status) && downloader.IsTerminalPageStatus(status.Code) {
+				if status.Code == http.StatusTooManyRequests {
+					return nil, "", nil, err
+				}
+				break
+			}
 			slog.Info("Failed to fetch Pinterest pin page", "Post", h.postID, "Attempt", attempt, "Error", err.Error())
 			if attempt < pinFetchAttempts {
 				if err := lifecycle.Wait(ctx, time.Duration(attempt)*pinFetchDelay); err != nil {
@@ -127,6 +136,7 @@ func (h *Handler) processMedia() ([]gotgbot.InputMedia, string, func(), error) {
 			}
 			continue
 		}
+		lastFetchErr = nil
 		lastBody = htmlBody
 
 		if pinData := h.extractPinData(htmlBody); pinData != nil {

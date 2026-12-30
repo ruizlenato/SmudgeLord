@@ -7,6 +7,7 @@ import (
 	"html"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -102,7 +103,7 @@ func (h *Handler) getPostURL(text string) string {
 		defer response.Body.Close()
 
 		body, err := io.ReadAll(response.Body)
-		if err == nil && len(body) > 0 {
+		if err == nil && response.StatusCode == http.StatusOK && len(body) > 0 {
 			h.prefetchedBody = body
 		}
 
@@ -130,9 +131,11 @@ func (h *Handler) getNoteData(postURL string) (NoteBody, bool) {
 	}
 
 	mobileURL := strings.Replace(postURL, "/explore/", "/discovery/item/", 1)
-	if body := h.fetchPage(mobileURL, mobileHeaders()); len(body) > 0 {
-		if noteData, ok := h.extractNoteFromHTML(body); ok {
-			return noteData, true
+	if len(h.prefetchedBody) == 0 || mobileURL != postURL {
+		if body := h.fetchPage(mobileURL, mobileHeaders()); len(body) > 0 {
+			if noteData, ok := h.extractNoteFromHTML(body); ok {
+				return noteData, true
+			}
 		}
 	}
 
@@ -156,6 +159,9 @@ func (h *Handler) fetchPage(pageURL string, headers map[string]string) []byte {
 		return nil
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil
+	}
 
 	body, err := io.ReadAll(response.Body)
 	if err != nil {

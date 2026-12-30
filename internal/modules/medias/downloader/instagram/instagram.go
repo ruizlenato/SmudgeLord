@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/PaulSonOfLars/gotgbot/v2"
@@ -124,17 +123,15 @@ func (h *Handler) getInstagramData() *ShortcodeMedia {
 	for _, fetchFunc := range []func() InstagramData{
 		h.getEmbedData, h.getScrapperAPIData, h.getGQLData,
 	} {
-		if data := fetchFunc(); data != nil {
-			if data.Status == "ok" && data.ShortcodeMedia == nil && data.Data.XDTShortcodeMedia == nil {
-				slog.Error("Failed to fetch Instagram data",
-					"Post Info", []string{h.username, h.postID},
-				)
-			}
-
-			if data.ShortcodeMedia == nil && data.Data.XDTShortcodeMedia != nil {
-				return data.Data.XDTShortcodeMedia
-			}
+		data := fetchFunc()
+		if data == nil {
+			continue
+		}
+		if data.ShortcodeMedia != nil {
 			return data.ShortcodeMedia
+		}
+		if data.Data.XDTShortcodeMedia != nil {
+			return data.Data.XDTShortcodeMedia
 		}
 	}
 	return nil
@@ -322,7 +319,7 @@ func (h *Handler) getGQLData() InstagramData {
 
 func (h *Handler) handleVideo(data *ShortcodeMedia) ([]gotgbot.InputMedia, func()) {
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Instagram_%s_%s", h.username, h.postID))
-	stream, fileCleanup, err := fetchStreamWithRetry(data.VideoURL)
+	stream, fileCleanup, err := downloader.FetchStreamFromURL(data.VideoURL)
 	if err != nil {
 		slog.Error("Failed to download video",
 			"Post Info", []string{h.username, h.postID},
@@ -344,7 +341,7 @@ func (h *Handler) handleVideo(data *ShortcodeMedia) ([]gotgbot.InputMedia, func(
 
 func (h *Handler) handleImage(data *ShortcodeMedia) ([]gotgbot.InputMedia, func()) {
 	filename := utils.SanitizeString(fmt.Sprintf("SmudgeLord-Instagram_%s_%s", h.username, h.postID))
-	stream, fileCleanup, err := fetchStreamWithRetry(data.DisplayURL)
+	stream, fileCleanup, err := downloader.FetchStreamFromURL(data.DisplayURL)
 	if err != nil {
 		slog.Error("Failed to download image",
 			"Post Info", []string{h.username, h.postID},
@@ -426,9 +423,9 @@ func (h *Handler) downloadMedia(data Edges, filename string) (*downloadedMedia, 
 		if url == "" {
 			return nil, nil, fmt.Errorf("no display URL available for media %s", data.Node.ID)
 		}
-		media.file, cleanup, err = fetchStreamWithRetry(url)
+		media.file, cleanup, err = downloader.FetchStreamFromURL(url)
 	} else {
-		media.file, cleanup, err = fetchStreamWithRetry(data.Node.VideoURL)
+		media.file, cleanup, err = downloader.FetchStreamFromURL(data.Node.VideoURL)
 		if err == nil {
 			media.thumbnail = h.downloadThumbnail(displayResourceURL(data.Node.DisplayResources, data.Node.DisplayURL), filename)
 		}
@@ -440,24 +437,4 @@ func (h *Handler) downloadMedia(data Edges, filename string) (*downloadedMedia, 
 		return nil, nil, err
 	}
 	return &media, cleanup, nil
-}
-
-func fetchStreamWithRetry(media string) (io.ReadCloser, func(), error) {
-	const maxAttempts = 3
-	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		stream, cleanup, err := downloader.FetchStreamFromURL(media)
-		if err != nil {
-			lastErr = err
-			if attempt < maxAttempts-1 {
-				if err := lifecycle.Wait(lifecycle.ShutdownContext(), time.Duration(1<<attempt)*time.Second); err != nil {
-					return nil, nil, err
-				}
-				continue
-			}
-			break
-		}
-		return stream, cleanup, nil
-	}
-	return nil, nil, lastErr
 }

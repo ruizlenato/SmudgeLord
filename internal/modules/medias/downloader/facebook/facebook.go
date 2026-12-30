@@ -3,6 +3,7 @@ package facebook
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -93,7 +94,7 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 	htmlContent, err := fetchPage(fmt.Sprintf("https://www.facebook.com/reel/%s", videoID))
 	if err != nil {
 		slog.Debug("Facebook: failed to fetch reel page", "ID", videoID, "Error", err)
-		return downloader.NewUnavailablePostInfo(videoID)
+		return pageFailure(videoID, err)
 	}
 
 	postInfo, ok := tryVideoFromHTML(htmlContent, videoID)
@@ -111,20 +112,14 @@ func handleMarketplaceItem(itemID string) downloader.PostInfo {
 		return postInfo
 	}
 
-	htmlContent, err := fetchPage(fmt.Sprintf("https://www.facebook.com/marketplace/item/%s/", itemID))
+	itemURL := fmt.Sprintf("https://www.facebook.com/marketplace/item/%s/", itemID)
+	htmlContent, err := fetchPage(itemURL)
 	if err != nil {
-		slog.Debug("Facebook: failed to fetch marketplace item", "ID", itemID, "Error", err)
-		return downloader.NewUnavailablePostInfo(cacheID)
+		return pageFailure(cacheID, err)
 	}
-
-	isRich := marketplacePhotosArrayRegex.FindStringSubmatch(htmlContent) != nil
-	if !isRich {
-		for attempt := 0; attempt < 2 && !isRich; attempt++ {
-			richHTML, fetchErr := fetchPage(fmt.Sprintf("https://www.facebook.com/marketplace/item/%s/", itemID))
-			if fetchErr == nil && marketplacePhotosArrayRegex.FindStringSubmatch(richHTML) != nil {
-				htmlContent = richHTML
-				isRich = true
-			}
+	if !marketplacePhotosArrayRegex.MatchString(htmlContent) {
+		if richHTML, err := fetchPage(itemURL); err == nil && marketplacePhotosArrayRegex.MatchString(richHTML) {
+			htmlContent = richHTML
 		}
 	}
 
@@ -325,7 +320,7 @@ func handleShareP(shareCode string) downloader.PostInfo {
 	htmlContent, err := fetchPage(shareURL)
 	if err != nil {
 		slog.Debug("Facebook: failed to fetch share/p page", "Code", shareCode, "Error", err)
-		return downloader.NewUnavailablePostInfo(shareCode)
+		return pageFailure(shareCode, err)
 	}
 
 	if postInfo, ok := tryVideoFromHTML(htmlContent, shareCode); ok {
@@ -528,6 +523,14 @@ func getFacebookSessionClient(forceRefresh bool) (*http.Client, error) {
 	return client, nil
 }
 
+func pageFailure(id string, err error) downloader.PostInfo {
+	var status *downloader.HTTPStatusError
+	if errors.As(err, &status) && (status.Code == http.StatusNotFound || status.Code == http.StatusGone) {
+		return downloader.NewUnavailablePostInfo(id)
+	}
+	return downloader.NewErrorPostInfo(id, err)
+}
+
 func fetchPage(targetURL string) (string, error) {
 	const maxAttempts = 3
 	ctx := lifecycle.ShutdownContext()
@@ -556,6 +559,13 @@ func fetchPage(targetURL string) (string, error) {
 			continue
 		}
 
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			if attempt == maxAttempts || downloader.IsTerminalPageStatus(resp.StatusCode) {
+				return "", &downloader.HTTPStatusError{Code: resp.StatusCode, URL: targetURL}
+			}
+			continue
+		}
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {

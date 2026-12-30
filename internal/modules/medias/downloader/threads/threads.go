@@ -32,11 +32,21 @@ func Handle(text string, _ downloader.Options) downloader.PostInfo {
 		return postInfo
 	}
 
-	graphQLData := handler.getThreadsData()
-	if graphQLData == nil {
-		return downloader.PostInfo{}
+	graphQLData, err := handler.getThreadsData()
+	if err != nil {
+		return downloader.NewErrorPostInfo(handler.postID, err)
 	}
-	if len(graphQLData.Data.Data.Edges) == 0 || len(graphQLData.Data.Data.Edges[0].Node.ThreadItems) == 0 {
+	if graphQLData == nil {
+		return downloader.NewErrorPostInfo(handler.postID, fmt.Errorf("empty Threads response"))
+	}
+	edges := graphQLData.Data.Data.Edges
+	if edges == nil || (len(edges) > 0 && edges[0] == nil) {
+		return downloader.NewErrorPostInfo(handler.postID, fmt.Errorf("invalid Threads response"))
+	}
+	if len(edges) == 0 || len(edges[0].Node.ThreadItems) == 0 {
+		if len(graphQLData.Errors) > 0 {
+			return downloader.NewErrorPostInfo(handler.postID, fmt.Errorf("failed to query Threads"))
+		}
 		return downloader.NewUnavailablePostInfo(handler.postID)
 	}
 
@@ -106,8 +116,6 @@ func extractThreadsPostIDFromHTML(body []byte) string {
 }
 
 func (h *Handler) setPostID(postURL string) bool {
-	h.postURL = postURL
-
 	if matches := threadsShortcodeRegex.FindStringSubmatch(postURL); len(matches) > 1 {
 		if decoded := decodeThreadsShortcode(matches[1]); decoded != "" {
 			h.postID = decoded
@@ -151,10 +159,11 @@ func (h *Handler) setPostID(postURL string) bool {
 	return true
 }
 
-func (h *Handler) getThreadsData() ThreadsData {
+func (h *Handler) getThreadsData() (ThreadsData, error) {
+	const endpoint = "https://www.threads.com/api/graphql"
 	const maxAttempts = 2
 
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	for attempt := 1; ; attempt++ {
 		lsd := utils.RandomString(10)
 		headers := downloader.CloneHeaders(downloader.GenericHeaders)
 		headers["Content-Type"] = "application/x-www-form-urlencoded"
@@ -162,7 +171,7 @@ func (h *Handler) getThreadsData() ThreadsData {
 		headers["X-Ig-App-Id"] = "238260118697367"
 		headers["Sec-Fetch-Mode"] = "cors"
 		headers["Sec-Fetch-Site"] = "same-origin"
-		response, err := httpclient.Request("https://www.threads.com/api/graphql", httpclient.RequestParams{
+		response, err := httpclient.Request(endpoint, httpclient.RequestParams{
 			Method:  "POST",
 			Headers: headers,
 			BodyString: []string{
@@ -181,45 +190,25 @@ func (h *Handler) getThreadsData() ThreadsData {
 			},
 		})
 		if err != nil {
+			if attempt == maxAttempts {
+				return nil, err
+			}
 			continue
 		}
-
-		body, readErr := io.ReadAll(response.Body)
-		statusCode := response.StatusCode
+		if response.StatusCode != http.StatusOK {
+			response.Body.Close()
+			if attempt == maxAttempts || downloader.IsTerminalPageStatus(response.StatusCode) {
+				return nil, &downloader.HTTPStatusError{Code: response.StatusCode, URL: endpoint}
+			}
+			continue
+		}
+		var data ThreadsData
+		err = json.NewDecoder(response.Body).Decode(&data)
 		response.Body.Close()
-		if readErr != nil {
-			continue
+		if err == nil || attempt == maxAttempts {
+			return data, err
 		}
-
-		if statusCode != http.StatusOK || len(body) == 0 {
-			if attempt < maxAttempts {
-				continue
-			}
-			slog.Warn("Empty or non-200 Threads GQL response",
-				"PostID", h.postID,
-				"PostURL", h.postURL,
-				"StatusCode", statusCode,
-				"Bytes", len(body))
-			return nil
-		}
-
-		var threadsData ThreadsData
-		if err := json.Unmarshal(body, &threadsData); err != nil {
-			if attempt < maxAttempts {
-				continue
-			}
-			slog.Error("Failed to unmarshal Threads GQLData",
-				"PostID", h.postID,
-				"PostURL", h.postURL,
-				"StatusCode", statusCode,
-				"Error", err.Error())
-			return nil
-		}
-
-		return threadsData
 	}
-
-	return nil
 }
 
 func (h *Handler) processMedia(data ThreadsData) ([]gotgbot.InputMedia, func()) {
